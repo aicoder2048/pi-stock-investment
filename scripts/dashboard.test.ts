@@ -61,7 +61,7 @@ test("a triggered item is paired with the decision it produced", () => {
   const t = entry(2, "SPY", "收盘 < 730", { status: "triggered", updated: "2026-12-10T01:34:00Z" });
   const r = entry(3, "SPY", "收盘 > 735", { created: "2026-12-10T01:36:26Z" });
   const other = entry(4, "ANT", "收盘 > 121", { created: "2026-12-10T02:00:00Z" });
-  expect(triggeredSince([t, r, other], Date.parse("2026-12-09T00:00:00Z"))).toEqual([{ trigger: t, result: r }]);
+  expect(triggeredSince([t, r, other], Date.parse("2026-12-09T00:00:00Z"))).toEqual([{ trigger: t, result: r, change: expect.anything() }]);
 });
 
 test("duty log: a trigger and the decision it produced are chained; chat questions are marked", () => {

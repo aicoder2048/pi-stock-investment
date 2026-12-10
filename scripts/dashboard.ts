@@ -12,7 +12,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { describe, loadJournal, type Condition, type Entry } from "../extensions/journal";
+import { scoreAll, summarize, writeScorecard } from "./scorecard";
+import { decisionChange, describe, loadJournal, type Condition, type Entry } from "../extensions/journal";
 import { dataDir, parseCsv, ROOT } from "../extensions/market-data";
 import { fromEastern, JOBS, label, logDir, type Job } from "./schedule";
 import { loadCalendar, type CalEvent } from "./calendar";
@@ -73,10 +74,11 @@ export interface Status {
   generated: string;
   level: "ok" | "attention" | "error";
   headline: string;
+  scorecard?: string; // one-line summary of reports/scorecard.html
   problems: string[];
   jobs: JobState[];
   open: (Entry & { lines: LineState[]; lastClose?: { date: string; c: number } })[];
-  recent: { trigger: Entry; result?: Entry }[]; // last 3 days: items the watcher triggered, and the decision each produced
+  recent: { trigger: Entry; result?: Entry; change?: { changed: boolean; text: string } }[]; // last 3 days: items the watcher triggered, the decision each produced and how it differs
   closed: Entry[];
   events: WatchEvent[];
   macro: string[]; // table rows from the latest brief
@@ -125,10 +127,10 @@ export function lineState(t: Entry["triggers"][number], closes: Record<string, {
 export function triggeredSince(journal: Entry[], since: number): Status["recent"] {
   return journal
     .filter((e) => e.status === "triggered" && Date.parse(e.updated ?? e.created) >= since)
-    .map((trigger) => ({
-      trigger,
-      result: journal.find((x) => x.symbol === trigger.symbol && x.id > trigger.id && Date.parse(x.created) >= Date.parse(trigger.updated ?? trigger.created)),
-    }))
+    .map((trigger) => {
+      const result = journal.find((x) => x.symbol === trigger.symbol && x.id > trigger.id && Date.parse(x.created) >= Date.parse(trigger.updated ?? trigger.created));
+      return result ? { trigger, result, change: decisionChange(trigger, result) } : { trigger };
+    })
     .reverse();
 }
 
@@ -275,14 +277,21 @@ export function collect(now = new Date()): Status {
   });
   const activity = buildActivity(journal, events, briefInfo);
   const a = assess({ jobs, events, lastCheck }, now);
+  // a review only needs you when its advice changed (or it has no decision yet)
+  const changed = recent.filter((r) => !r.change || r.change.changed);
+  if (a.level === "attention" && !changed.length) a.level = "ok";
   const headline =
     a.level === "error"
       ? `需要处理：${a.problems.length} 个问题`
       : a.level === "attention"
-        ? `最近 3 天触发了 ${a.triggered} 次复查，有新决议`
-        : `一切正常 · ${open.length} 条在等待复查`;
+        ? `最近 3 天 ${changed.length} 次复查改了建议`
+        : `一切正常 · ${open.length} 条在等待复查${recent.length ? `（最近 ${recent.length} 次复查建议都没变）` : ""}`;
   const cal = loadCalendar();
-  return { calendar: cal?.events, calendarFetched: cal?.fetched, generated: now.toISOString(), level: a.level, headline, problems: a.problems, jobs, open, recent, closed, events: events.slice(-12).reverse(), macro, briefDate, lastCheck, activity, week: weekOf(activity, now) };
+  let scorecard: string | undefined;
+  try {
+    scorecard = summarize(scoreAll(journal));
+  } catch {}
+  return { scorecard, calendar: cal?.events, calendarFetched: cal?.fetched, generated: now.toISOString(), level: a.level, headline, problems: a.problems, jobs, open, recent, closed, events: events.slice(-12).reverse(), macro, briefDate, lastCheck, activity, week: weekOf(activity, now) };
 }
 
 // ============================================================================
@@ -444,8 +453,8 @@ export function renderMenu(s: Status, htmlPath: string, bun: string): string {
   out.push("---");
   if (s.recent.length) {
     out.push("最近 3 天自动复查");
-    for (const { trigger: t, result: r } of s.recent)
-      out.push(`${t.symbol} 触发 → ${r ? `新决议：${r.recommendation ?? ""}` : "还没有新决议"}${r?.report ? ` | href=${fileUrl(r.report)}` : ""}`);
+    for (const { trigger: t, result: r, change: c } of s.recent)
+      out.push(`${t.symbol} 触发 → ${r ? (c?.text ?? `新决议：${r.recommendation ?? ""}`) : "还没有新决议"}${r?.report ? ` | href=${fileUrl(r.report)}` : ""}`);
     out.push("---");
   }
   out.push(`等待复查（${s.open.length}）`);
@@ -474,6 +483,9 @@ export const dashboardPath = () => join(ROOT, "reports", "dashboard.html");
 export function writeDashboard(s = collect()): string {
   mkdirSync(join(ROOT, "reports"), { recursive: true });
   writeFileSync(dashboardPath(), renderHtml(s));
+  try {
+    writeScorecard();
+  } catch {}
   return dashboardPath();
 }
 

@@ -9,7 +9,9 @@
  *
  * Each run: the PM convenes the experts as usual (no questions back: nobody is there to
  * answer), the PDF lands in reports/ (report.ts), the decision is printed, spoken
- * (COMMITTEE_VOICE=off to mute) and shown as a macOS notification (COMMITTEE_NOTIFY=off).
+ * (COMMITTEE_VOICE=off to mute) and shown as a macOS notification (COMMITTEE_NOTIFY=off), led by
+ * what changed against the symbol's previous decision. --quiet-if-same (used by the watcher):
+ * no notification and no voice when the stance did not change; it is still recorded and logged.
  *
  * Unattended runs use the Codex subscription (openai-codex), never a pay-per-token model.
  * PI_MODEL is ignored on purpose: the justfile always sets it (to the local Ollama model), so it
@@ -23,6 +25,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { finalAnswer, speechText } from "../extensions/voice";
 import { findRecommendation } from "../extensions/report";
+import { decisionChange, loadJournal, type Entry } from "../extensions/journal";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ALIASES = ["ollama", "deepseek", "openai"];
@@ -37,6 +40,7 @@ export interface ReviewArgs {
   symbols: string[];
   question?: string;
   context?: string;
+  quietIfSame?: boolean;
 }
 
 export function parseArgs(argv: string[], env = process.env): ReviewArgs {
@@ -47,15 +51,17 @@ export function parseArgs(argv: string[], env = process.env): ReviewArgs {
   const symbols: string[] = [];
   let question: string | undefined;
   let context: string | undefined;
+  let quietIfSame = false;
   while (a.length) {
     const x = a.shift()!;
     if (x === "-q" || x === "--question") question = a.shift();
     else if (x === "--context") context = a.shift();
+    else if (x === "--quiet-if-same") quietIfSame = true;
     else if (x.startsWith("-")) throw new Error(`不认识的选项：${x}`);
     else symbols.push(...x.split(/[\s,，]+/).filter(Boolean).map((s) => s.toUpperCase()));
   }
   if (!symbols.length) throw new Error('用法：just review [ollama|deepseek|openai] 代码… [-q "问题"] [--context "背景"]');
-  return { model, symbols, question, context };
+  return { model, symbols, question, context, ...(quietIfSame ? { quietIfSame } : {}) };
 }
 
 export function buildPrompt(symbol: string, question?: string, context?: string): string {
@@ -141,6 +147,8 @@ if (import.meta.main) {
   let failed = 0;
   for (const symbol of args.symbols) {
     const t0 = Date.now();
+    const latest = (): Entry | undefined => loadJournal().filter((e) => e.symbol === symbol).at(-1);
+    const before = latest();
     console.log(`\n━━ 投委会复查：${symbol}（模型 ${args.model}，开始于 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}）`);
     const r = await runCommittee(args, symbol);
     const secs = Math.round((Date.now() - t0) / 1000);
@@ -154,7 +162,14 @@ if (import.meta.main) {
     console.log(`\n—— 用时 ${secs} 秒 · 参会：${r.experts.join("、") || "（未召集专家）"}${r.report ? ` · 报告 ${r.report}` : " · 没有生成报告（答复里没有“投委会决议”）"}`);
     if (r.journal) console.log(`—— ${r.journal}`);
     const rec = findRecommendation(r.answer);
-    notify(`投委会 ${symbol}`, rec ?? (r.answer.includes("投委会决议") ? "已出决议，见报告" : "已答复，没有决议"));
+    const after = latest();
+    const change = after && after.id !== before?.id ? decisionChange(before, after) : undefined;
+    if (change) console.log(`—— 和上次比：${change.text}`);
+    if (args.quietIfSame && change && !change.changed) {
+      console.log("—— 建议没有变，不发通知、不播报（已记入台账）");
+      continue;
+    }
+    notify(change?.changed ? `投委会 ${symbol}：建议变了` : `投委会 ${symbol}`, change?.text ?? rec ?? (r.answer.includes("投委会决议") ? "已出决议，见报告" : "已答复，没有决议"));
     speak(speechText(r.answer));
   }
   process.exit(failed ? 1 : 0);

@@ -44,7 +44,8 @@ export function findTicker(question: string, answer: string): string | undefined
 export function findRecommendation(answer: string): string | undefined {
   const m =
     answer.match(/建议\s*[：:]\s*\**\s*([^，。,；;（(*—\n|]+)/) ?? // 建议：等待条件（不现在做）
-    answer.match(/投委会决议(?:[（(]更新[）)])?\s*[：:]\s*\**\s*([^，。,；;（(*—\n|]+)/); // ## 投委会决议：现在不抄底，先观望
+    answer.match(/投委会决议(?:[（(]更新[）)])?\s*[：:]\s*\**\s*([^，。,；;（(*—\n|]+)/) ?? // ## 投委会决议：现在不抄底，先观望
+    answer.match(/#+\s*投委会决议[^\n]*\n+\s*\**\s*[A-Z][A-Z0-9.\-]{0,9}\s*[：:]\s*\**\s*([^，。,；;（(*—\n|]+)/); // ## 投委会决议 \n **MSFT：观望，…**
   const text = m?.[1]?.replace(/\s+/g, "").trim();
   return text ? [...text].slice(0, 10).join("") : undefined;
 }

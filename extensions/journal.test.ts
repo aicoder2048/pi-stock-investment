@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { clampDates, closeEntry, describe as say, earliestReview, formatEntry, loadJournal, parseConditions, recordDecision } from "./journal";
+import { clampDates, closeEntry, decisionChange, describe as say, earliestReview, stanceOf, formatEntry, loadJournal, parseConditions, recordDecision } from "./journal";
 
 const BLOCK = [
   "## 投委会决议",
@@ -102,5 +102,27 @@ describe("earliest review date", () => {
     const t = clampDates(parseConditions("```复查条件\n日期 >= 2026-12-15\n```", "SPY").triggers, "2026-12-11");
     expect(t[0].text).toBe("日期 >= 2026-12-15");
     expect(t[0].label).toBeUndefined();
+  });
+});
+
+describe("decision change", () => {
+  const entry = (id: number, recommendation: string | undefined, lines: number[]) =>
+    ({ id, symbol: "TSLA", recommendation, triggers: lines.map((v) => ({ text: "", all: [{ kind: "close", symbol: "TSLA", op: "<", value: v }] })) }) as any;
+  test("stances from free-text recommendations", () => {
+    expect(["观望", "TSLA空仓观望", "ANT观望", "分批建仓", "减仓三分之一", "现在不抄底先观望", "持有", "等待条件", undefined].map(stanceOf)).toEqual(
+      ["观望", "观望", "观望", "买入", "减仓", "观望", "观望", "观望", undefined],
+    );
+  });
+  test("same stance is not a change, even with new price lines", () => {
+    expect(decisionChange(entry(7, "TSLA空仓观望", [344.33, 371.6]), entry(10, "观望", [340, 365]))).toEqual({ changed: false, text: "建议不变（观望）；价格线 344.33 / 371.60 → 340.00 / 365.00" });
+  });
+  test("a new stance is a change", () => {
+    expect(decisionChange(entry(7, "观望", [344.33]), entry(10, "减仓三分之一", [344.33]))).toEqual({ changed: true, text: "建议变了：观望 → 减仓" });
+  });
+  test("unknown stance is reported, not hidden", () => {
+    expect(decisionChange(entry(7, undefined, []), entry(10, "观望", [])).changed).toBe(true);
+  });
+  test("first decision on a symbol", () => {
+    expect(decisionChange(undefined, entry(10, "分批建仓", [])).text).toBe("首次决议：买入");
   });
 });

@@ -116,7 +116,7 @@ function log(rec: Record<string, unknown>, root = ROOT) {
 
 function review(symbol: string, context: string): Promise<boolean> {
   return new Promise((done) => {
-    const p = spawn("bun", ["scripts/review.ts", symbol, "--context", context], { cwd: ROOT, stdio: "inherit" });
+    const p = spawn("bun", ["scripts/review.ts", symbol, "--context", context, "--quiet-if-same"], { cwd: ROOT, stdio: "inherit" });
     p.on("close", (code) => done(code === 0));
     p.on("error", () => done(false));
   });

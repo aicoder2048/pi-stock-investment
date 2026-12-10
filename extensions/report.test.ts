@@ -26,6 +26,7 @@ describe("file name", () => {
   test("recommendation from '建议：' or the decision heading", () => {
     expect(findRecommendation("## 投委会决议\n**建议：等待条件（不现在做）** —— 理由")).toBe("等待条件");
     expect(findRecommendation(answer)).toBe("现在不抄底");
+    expect(findRecommendation("## 投委会决议\n\n**MSFT：观望，维持空仓，不挂买单。** 截至收盘")).toBe("观望");
     expect(findRecommendation("## 投委会决议（更新）\n**建议：改为分批买入。**")).toBe("改为分批买入");
     expect(findRecommendation("没有结论")).toBeUndefined();
   });

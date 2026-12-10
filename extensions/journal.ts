@@ -248,3 +248,37 @@ export default function journalExtension(pi: ExtensionAPI) {
     },
   });
 }
+
+// ============================================================================
+// What changed between two decisions
+// ============================================================================
+
+/** The direction of a recommendation: buy, reduce or wait. Undefined when the text does not say. */
+export type Stance = "买入" | "减仓" | "观望";
+
+export function stanceOf(rec?: string): Stance | undefined {
+  if (!rec) return undefined;
+  const t = rec.replace(/(?:不|别|暂不|先不|无需|不要)(?:买入?|抄底|加仓|建仓|追高|卖出?|减仓|清仓|做空)/g, "");
+  if (/卖|减仓|清仓|做空|止盈|离场|回避|降低仓位|减持/.test(t)) return "减仓";
+  if (/买|建仓|加仓|增持|做多|抄底|进场/.test(t)) return "买入";
+  if (/观望|持有|等待|不动|空仓|维持|按兵/.test(t)) return "观望";
+  return undefined;
+}
+
+/** A decision's price lines, low to high: "344.33 / 371.60". */
+export function priceLines(e: Pick<Entry, "triggers">): string {
+  const v = [...new Set(e.triggers.flatMap((t) => t.all.flatMap((c) => (c.kind === "close" ? [c.value] : []))))].sort((a, b) => a - b);
+  return v.map((x) => x.toFixed(2)).join(" / ");
+}
+
+/** How a new decision differs from the one before it on the same symbol. `changed` = worth telling the user. */
+export function decisionChange(prev: Entry | undefined, cur: Entry): { changed: boolean; text: string } {
+  const b = stanceOf(cur.recommendation);
+  if (!prev) return { changed: true, text: `首次决议：${b ?? cur.recommendation ?? "见报告"}` };
+  const a = stanceOf(prev.recommendation);
+  const lp = priceLines(prev), lc = priceLines(cur);
+  const lines = lp && lc && lp !== lc ? `；价格线 ${lp} → ${lc}` : "";
+  if (a && b && a === b) return { changed: false, text: `建议不变（${b}）${lines}` };
+  if (a && b) return { changed: true, text: `建议变了：${a} → ${b}${lines}` };
+  return { changed: true, text: `建议：${prev.recommendation ?? "?"} → ${cur.recommendation ?? "见报告"}（没法自动比较，请看报告）${lines}` };
+}

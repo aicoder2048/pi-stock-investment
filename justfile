@@ -53,6 +53,12 @@ schedule cmd="status":
 watch *args:
     @bun scripts/watch.ts "$@"
 
+# Did the advice hold up? Each decision vs the price 5 and 20 trading days later (no model)
+[group('2 自主运行')]
+[doc('决议成绩单：每条决议之后 5 / 20 个交易日的实际涨跌，对照当时的建议')]
+scorecard:
+    @bun scripts/scorecard.ts
+
 # One page for the autonomous committee: reports/dashboard.html (refreshed by every scheduled run)
 [group('2 自主运行')]
 [doc('打开自主运行看板（浏览器）：状态、下次运行、等待复查、最近触发')]

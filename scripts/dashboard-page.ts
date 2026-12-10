@@ -217,7 +217,7 @@ export function renderHtml(s: Status): string {
 
   // ---- stocks
   const recentBy = new Map<string, { id: number; rec: string; report?: string }>();
-  for (const r of s.recent) if (r.result && r.result.status === "open") recentBy.set(r.result.symbol, { id: r.result.id, rec: r.result.recommendation, report: r.result.report });
+  for (const r of s.recent) if (r.result && r.result.status === "open" && r.change?.changed) recentBy.set(r.result.symbol, { id: r.result.id, rec: r.result.recommendation, report: r.result.report });
   const rows = s.open.map((e: Open) => {
     const c = corridor(e);
     const sm = summary(e);
@@ -290,10 +290,10 @@ export function renderHtml(s: Status): string {
     : `<div class="dk-ev"><span class="dk-ok">·</span><span class="dk-ew">还没有值守记录</span></div>`;
 
   // ---- top: status + one-line conclusion
-  const fresh = s.recent.filter((r) => r.result && r.result.status === "open");
+  const fresh = s.recent.filter((r) => r.result && r.result.status === "open" && r.change?.changed);
   const noJobs = !s.jobs.some((j) => j.installed);
   const level = s.level === "error" || noJobs ? "bad" : !s.open.length && !fresh.length ? "idle" : s.level === "attention" ? "warn" : "ok";
-  const pill = level === "bad" ? (s.level === "error" ? "有故障" : "没有定时任务") : level === "idle" ? "待命" : level === "warn" ? `有新决议 ${fresh.length ? fresh.map((r) => `#${r.result!.id} ${r.result!.symbol}`).join("、") : ""}`.trim() : "一切正常";
+  const pill = level === "bad" ? (s.level === "error" ? "有故障" : "没有定时任务") : level === "idle" ? "待命" : level === "warn" ? `建议变了 ${fresh.length ? fresh.map((r) => `${r.result!.symbol} ${r.change!.text.replace(/^建议变了：/, "").replace(/；.*/, "")}`).join("、") : ""}`.trim() : "一切正常";
   /** Where a "离触发线 x%" comes from: the close (data/<SYM>.csv) and the line (decision #id's review conditions). */
   const cite = (r: (typeof rows)[number]): string => {
     const l = r.sm.nearest;
@@ -370,6 +370,7 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .dk-pill.warn,.dk-pill.bad{color:var(--warn)}
 .dk-pill.idle{color:var(--ink2)}
 .dk-stamp{margin-left:18px}
+.dk-score{display:flex;justify-content:space-between;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line2);font-size:12.5px;color:var(--ink3);text-decoration:none}.dk-score b{font-weight:500;color:var(--ink2)}.dk-score:hover b{color:var(--ink)}
 .dk-clocks{margin-left:auto;display:flex;gap:14px;align-items:center;color:var(--ink2)}.dk-clocks b{font-weight:500;color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:.02em}
 .dk-mkt{padding:1px 7px;border-radius:9px;border:1px solid var(--line);font-size:11px}.dk-mkt.open{color:var(--accent);border-color:currentColor}
 .dk-concl{margin:0;font-size:clamp(26px,2.5vw,44px);font-weight:300;letter-spacing:.02em;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -503,7 +504,7 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
   <section class="dk-col">
     <div class="dk-h">更远 · 24 小时以后<span>它会做的事和市场日程</span></div>
     <div class="dk-fars">${farRows || `<div class="dk-far"><div class="dk-ft"><div class="dk-fn dk-mute">没有排期</div></div></div>`}</div>
-    <div class="dk-evh"><div class="dk-h">值守证据<span>最近 2 次运行</span></div>${evid}</div>
+    <div class="dk-evh"><div class="dk-h">值守证据<span>最近 2 次运行</span></div>${evid}${s.scorecard ? `<a class="dk-score" target="_blank" rel="noopener" href="${esc(fileUrl("reports/scorecard.html"))}"><b>决议成绩单 ↗</b>${esc(s.scorecard)}</a>` : ""}</div>
   </section>
 </main>
 <script>
