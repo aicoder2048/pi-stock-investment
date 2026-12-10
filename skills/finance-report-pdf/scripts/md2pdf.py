@@ -21,7 +21,24 @@ REPLACE = {
 EMOJI = re.compile("[\U0001F300-\U0001FAFF\U00002600-\U000026FF\U00002700-\U000027BF]")
 
 
+FENCE = re.compile(r"^```[ \t]*复查条件[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
+
+
+def conditions_table(m: re.Match) -> str:
+    """The engine has no code blocks: the review-conditions fence becomes a section with a table."""
+    rows = []
+    for line in m.group(1).splitlines():
+        if not line.strip():
+            continue
+        cond, _, note = line.partition("#")
+        rows.append(f"| {cond.strip().replace('|', '/')} | {note.strip().replace('|', '/') or '—'} |")
+    if not rows:
+        return ""
+    return "## 复查条件\n\n| 条件 | 说明 |\n|---|---|\n" + "\n".join(rows) + "\n"
+
+
 def clean(md: str) -> str:
+    md = FENCE.sub(conditions_table, md)
     for k, v in REPLACE.items():
         md = md.replace(k, v)
     md = EMOJI.sub("", md)

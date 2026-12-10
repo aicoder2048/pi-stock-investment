@@ -22,3 +22,6 @@ ticker.json
 __pycache__/
 *.pyc
 !.env.example
+
+# personal notes and plans (local only)
+TODO/

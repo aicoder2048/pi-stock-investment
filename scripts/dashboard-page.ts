@@ -510,7 +510,7 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .dk-sh{display:flex;align-items:baseline;gap:12px}
 .dk-sym{font-size:20px;font-weight:500;letter-spacing:.08em}
 .dk-px{color:var(--ink2);font-size:14px}
-.dk-pxw{color:var(--ink3);font-size:11px;margin-left:6px}
+.dk-pxw{color:var(--ink3);font-size:11px;margin-left:6px;white-space:nowrap}
 .dk-new{font-size:12px;color:var(--warn);white-space:nowrap}
 .dk-gap{margin-left:auto;font-size:22px;font-weight:300;color:var(--ink);white-space:nowrap}
 .dk-gap.hot{color:var(--warn)}
