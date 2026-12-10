@@ -379,6 +379,20 @@ export function renderHtml(s: Status): string {
     const macro = evs.find((e) => e.kind === "macro" && e.timed && e.at.getTime() < soon && (e.level === "高" || !e.level));
     const review = evs.find((e) => e.kind === "review" && e.at.getTime() < soon);
     const close = rows.filter((r) => r.near !== undefined && Math.abs(r.near) < 3);
+    // lines crossed in today's session come first: tonight's after-close check decides on them
+    const ac = s.jobs.find((j) => j.name === "after-close" && j.next);
+    const acAt = ac?.next ? new Date(ac.next) : undefined;
+    const openIds = new Set(s.open.map((e) => e.id));
+    const crossed = s.activity
+      .filter((a) => a.kind === "alert" && startOfDay(new Date(a.at)).getTime() === startOfDay(now).getTime() && openIds.has(Number(a.title.match(/#(\d+)/)?.[1])))
+      .sort((a, b) => Number((b.detail ?? "").includes("越过")) - Number((a.detail ?? "").includes("越过")));
+    if (crossed.length && acAt && localDays(acAt, now) === 0)
+      return crossed.map((a) => {
+        const when = `今天 ${hm(acAt)}`;
+        const back = (a.detail ?? "").includes("已回到线内");
+        const short = (a.detail ?? "").replace(/盘中(?:最低|最高) [\d.]+ (跌破|突破) ([\d.]+)，现价 ([\d.]+)（[^）]*）/, "盘中$1 $2，现价 $3");
+        return { text: back ? `${short}，已回到线内；${when} 再看收盘。` : `${short}；${when} 收盘还在线外就开会。`, hot: when };
+      });
     if (close.length && macro)
       return close.map((r) => {
         const line = r.near! < 0 ? `跌破 ${px(r.c.lo)}` : `涨过 ${px(r.c.hi)}`;
