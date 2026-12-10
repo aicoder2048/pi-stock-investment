@@ -1,0 +1,10 @@
+{
+  "account_equity": 100000,
+  "positions": [
+    { "symbol": "AAPL", "quantity": 60, "cost": 300, "stop": 325 },
+    { "symbol": "AMD", "quantity": 40, "cost": 380, "stop": 395 },
+    { "symbol": "SPY", "quantity": 30, "cost": 650 },
+    { "symbol": "BTCUSDT", "quantity": 0.15, "cost": 62000, "stop": 42000 }
+  ],
+  "limits": { "max_position_pct": 20, "max_sector_pct": 40 }
+}

@@ -1,0 +1,23 @@
+# secrets
+.env
+.env.*
+
+# dependencies
+node_modules/
+
+# generated data and output (re-created by the tools)
+data/
+reports/
+journal/
+logs/
+committee-logs/
+
+# personal runtime state
+portfolio.json
+ticker.json
+
+# misc
+.DS_Store
+*.tmp
+__pycache__/
+*.pyc

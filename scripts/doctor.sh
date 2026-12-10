@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Read-only prerequisite check for the investment-committee project.
+# Prints one line per item: ✅ ok / ⚠️ optional / ❌ needed, with the fix command.
+# Never installs, starts, or changes anything.
+set -u
+# Project root = nearest directory at or above this script that has a justfile.
+dir=$(cd "$(dirname "$0")" && pwd)
+while [ "$dir" != "/" ] && [ ! -f "$dir/justfile" ]; do dir=$(dirname "$dir"); done
+[ -f "$dir/justfile" ] || { echo "❌ 找不到项目根目录（没有 justfile）"; exit 1; }
+cd "$dir" || exit 1
+ROOT=$(pwd)
+MODEL=$(sed -n 's/^ollama_model := "\(.*\)"/\1/p' justfile)
+BASE=$(sed -n 's/^FROM //p' Modelfile 2>/dev/null)
+need=0
+ok()   { echo "✅ $1"; }
+warn() { echo "⚠️  $1"; }
+bad()  { echo "❌ $1"; need=1; }
+
+echo "项目：$ROOT"
+USING=${PI_MODEL:-ollama/$MODEL}
+echo "默认模型：ollama/${MODEL:-?}（底座 ${BASE:-?}）"
+echo "本次使用：${USING}（换模型：just pi-pm openai 或 just pi-pm deepseek）"
+echo
+
+command -v pi   >/dev/null && ok "pi $(pi --version 2>/dev/null)" || bad "没有 pi → npm i -g @earendil-works/pi-coding-agent"
+command -v just >/dev/null && ok "just $(just --version | awk '{print $2}')" || bad "没有 just → brew install just"
+command -v bun  >/dev/null && ok "bun $(bun --version)" || bad "没有 bun（跑测试用）→ curl -fsSL https://bun.sh/install | bash"
+[ -d node_modules ] && ok "node_modules 已安装" || bad "依赖没装 → bun install"
+
+PI_PKG=$(grep -o '"/[^"]*/pi-coding-agent"' tsconfig.json | head -1 | tr -d '"')
+[ -n "$PI_PKG" ] && [ -d "$PI_PKG" ] && ok "tsconfig 指向的 pi 包存在" \
+  || warn "tsconfig.json 里 pi 包路径不存在（只影响类型检查）→ 改成 \$(npm root -g)/@earendil-works/pi-coding-agent"
+
+case "$USING" in *anthropic/*) bad "PI_MODEL=${USING} 是 anthropic 模型：项目会拒绝（在 pi 里按 Anthropic API 计费）→ 换成 ollama/、openai-codex/ 或 deepseek/";; esac
+
+if ! command -v ollama >/dev/null; then
+  case "$USING" in ollama/*) bad "没有 Ollama → https://ollama.com 下载安装";; *) warn "没有 Ollama（当前用云端模型，不影响）";; esac
+elif ! curl -sf --max-time 3 http://localhost:11434/api/version >/dev/null; then
+  case "$USING" in ollama/*) bad "Ollama 没在运行 → 打开 Ollama.app，或 ollama serve";; *) warn "Ollama 没在运行（当前用云端模型，不影响）";; esac
+else
+  ok "Ollama $(curl -s http://localhost:11434/api/version | sed 's/.*"version":"\([^"]*\)".*/\1/') 正在运行"
+  models=$(ollama list 2>/dev/null | awk 'NR>1{print $1}')
+  if echo "$models" | grep -qx "$MODEL"; then ok "模型 $MODEL 已就绪"
+  elif echo "$models" | grep -qx "$BASE"; then bad "缺 1M 上下文版本 → ollama create $MODEL -f Modelfile"
+  else bad "缺模型 → ollama pull $BASE && ollama create $MODEL -f Modelfile"
+  fi
+fi
+
+[ -f portfolio.json ] && ok "portfolio.json 存在（风险经理会读取持仓）" \
+  || warn "没有 portfolio.json（可选）→ cp portfolio.example.json portfolio.json 后改成自己的持仓"
+[ -f ticker.json ] && ok "ticker.json 存在（行情条自选）" || warn "没有 ticker.json（可选，/ticker add 代码 会自动创建）"
+
+curl -sf --max-time 5 -A "Mozilla/5.0" "https://query1.finance.yahoo.com/v8/finance/chart/SPY?range=1d&interval=1d" >/dev/null \
+  && ok "Yahoo Finance 可访问（股票、ETF、VIX、行情条）" || warn "Yahoo Finance 访问不了：股票数据和行情条会失败"
+curl -sf --max-time 5 "https://data-api.binance.vision/api/v3/ping" >/dev/null \
+  && ok "Binance 可访问（加密货币 K 线）" || warn "Binance 访问不了：加密货币分析会失败"
+curl -sf --max-time 5 -A "Mozilla/5.0" "https://news.google.com/rss/search?q=stock&hl=en-US&gl=US&ceid=US:en" >/dev/null \
+  && ok "Google News 可访问（新闻分析师：异动日的新闻标题）" || warn "Google News 访问不了：新闻分析师查不到异动当天的新闻"
+
+echo
+echo "云端模型（可选，PI_MODEL=provider/model 时使用，专家最多 4 位同时运行）："
+for m in openai-codex/gpt-6.2-astra deepseek/deepseek-flash; do
+  st=$(pi auth check --model "$m" --no-refresh 2>/dev/null | tail -1)
+  case "$st" in ready) ok "${m} 已登录";; *) warn "${m} 未就绪（${st:-unknown}）→ pi auth login ${m%%/*}";; esac
+done
+case "$USING" in
+  ollama/*|*anthropic/*) ;;
+  *) [ "$(pi auth check --model "$USING" --no-refresh 2>/dev/null | tail -1)" = ready ] && ok "本次使用的 ${USING} 已登录" || bad "本次使用的 ${USING} 未登录 → pi auth login ${USING%%/*}";;
+esac
+
+command -v edge-tts >/dev/null && ok "edge-tts 已安装（投委会决议语音播报）" || warn "没有 edge-tts（语音播报用，可选）→ uv tool install edge-tts"
+if [ -n "${POLYGON_API_KEY:-}" ]; then
+  code=$(curl -s -o /dev/null -w "%{http_code}" -m 10 -H "Authorization: Bearer ${POLYGON_API_KEY}" "https://api.polygon.io/v3/snapshot/options/SPY?limit=1")
+  [ "$code" = 200 ] && ok "Massive 期权数据可用（隐含波动率历史）" || warn "POLYGON_API_KEY 用不了期权快照（HTTP ${code}）：隐含波动率历史会显示没拿到，其他照常"
+else
+  echo "ℹ️  没有配置 Massive（可选）：隐含波动率历史显示\"未启用\"，其他分析不受影响"
+fi
+if launchctl print "gui/$(id -u)/com.ollamapi.committee.after-close" >/dev/null 2>&1; then ok "定时任务已安装（just schedule status 查看）"
+else echo "ℹ️  定时任务没有安装（可选）：just schedule install"; fi
+if [ -n "${MASSIVE_S3_ACCESS_KEY:-}" ] && [ -n "${MASSIVE_S3_SECRET_KEY:-}" ]; then
+  n=$(ls "${ROOT:-.}/data/options-volume" 2>/dev/null | grep -c '\.csv$' || true)
+  if [ "${n:-0}" -ge 60 ]; then ok "期权成交量历史：本地 ${n} 天（看跌看涨比历史）"
+  else echo "ℹ️  期权成交量历史只有 ${n:-0} 天：运行一次 just options-volume 下载一年（可选）"; fi
+else
+  echo "ℹ️  没有配置 Massive Flat Files（可选）：看跌看涨比历史显示\"未启用\"，其他分析不受影响"
+fi
+if [ -n "${FRED_API_KEY:-}" ]; then
+  code=$(curl -s -o /dev/null -w "%{http_code}" -m 10 "https://api.stlouisfed.org/fred/series?series_id=DGS10&file_type=json&api_key=${FRED_API_KEY}")
+  [ "$code" = 200 ] && ok "FRED_API_KEY 有效（宏观数据）" || warn "FRED_API_KEY 无效或 FRED 暂时连不上（HTTP ${code}）"
+else
+  warn "没有 FRED_API_KEY（宏观数据用，可选）→ 在 .env 里加 FRED_API_KEY=…"
+fi
+
+echo
+[ $need = 0 ] && echo "结论：可以运行" || echo "结论：先处理上面的 ❌"

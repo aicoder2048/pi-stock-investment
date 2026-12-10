@@ -1,0 +1,2 @@
+FROM robit/qwen4-35b-a3b-obliterated:latest
+PARAMETER num_ctx 1048576
