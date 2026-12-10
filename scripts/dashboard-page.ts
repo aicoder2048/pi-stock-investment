@@ -3,6 +3,7 @@
 // 左栏：在盯的股票离触发线多远；右栏：24 小时以后的事 + 2 行值守证据。
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { marketDays } from "./market-hours";
 import { corridor, episodes, etTime, summary, type Status } from "./dashboard";
 import { ROOT } from "../extensions/market-data";
 
@@ -293,22 +294,36 @@ export function renderHtml(s: Status): string {
   const noJobs = !s.jobs.some((j) => j.installed);
   const level = s.level === "error" || noJobs ? "bad" : !s.open.length && !fresh.length ? "idle" : s.level === "attention" ? "warn" : "ok";
   const pill = level === "bad" ? (s.level === "error" ? "有故障" : "没有定时任务") : level === "idle" ? "待命" : level === "warn" ? `有新决议 ${fresh.length ? fresh.map((r) => `#${r.result!.id} ${r.result!.symbol}`).join("、") : ""}`.trim() : "一切正常";
-  const conclusion = ((): { text: string; hot?: string } => {
-    if (s.level === "error") return { text: `有故障，需要你处理：${s.problems[0] ?? s.headline}`, hot: "有故障" };
-    if (!s.jobs.some((j) => j.installed)) return { text: "定时任务没有安装，表盘停了", hot: "没有安装" };
-    if (!s.open.length) return { text: "没有在盯的决议，到点照常写简报。" };
+  /** Where a "离触发线 x%" comes from: the close (data/<SYM>.csv) and the line (decision #id's review conditions). */
+  const cite = (r: (typeof rows)[number]): string => {
+    const l = r.sm.nearest;
+    const close = r.e.lastClose;
+    if (!l || l.distancePct === undefined || !close) return "";
+    const line = l.distancePct < 0 ? r.c.lo : r.c.hi;
+    const csv = `data/${r.e.symbol.toUpperCase()}.csv`;
+    return `依据：<a href="${esc(fileUrl(csv))}" title="${esc(csv)}">${esc(r.e.symbol)} ${esc(md(new Date(close.date + "T12:00:00")))} 收盘 ${esc(px(close.c))}</a>`
+      + ` · 触发线 ${esc(px(line))} 来自 ${r.e.report ? `<a href="${esc(fileUrl(r.e.report))}">#${r.e.id} 决议</a>` : `#${r.e.id} 决议`}的复查条件「${esc(l.text)}」`
+      + ` · (${esc(px(line))} − ${esc(px(close.c))}) ÷ ${esc(px(close.c))} = ${esc(pct(l.distancePct))}`;
+  };
+  type Claim = { text: string; hot?: string; cite?: string };
+  const claims = ((): Claim[] => {
+    if (s.level === "error") return [{ text: `有故障，需要你处理：${s.problems[0] ?? s.headline}`, hot: "有故障" }];
+    if (!s.jobs.some((j) => j.installed)) return [{ text: "定时任务没有安装，表盘停了", hot: "没有安装" }];
+    if (!s.open.length) return [{ text: "没有在盯的决议，到点照常写简报。" }];
     const top = rows.find((r) => r.near !== undefined);
     const soon = nowMs + 2 * DAY;
     const macro = evs.find((e) => e.kind === "macro" && e.timed && e.at.getTime() < soon && (e.level === "高" || !e.level));
     const review = evs.find((e) => e.kind === "review" && e.at.getTime() < soon);
-    if (top && Math.abs(top.near!) < 3 && macro) {
-      const line = top.near! < 0 ? `跌破 ${px(top.c.lo)}` : `涨过 ${px(top.c.hi)}`;
-      const gap = `只差 ${Math.abs(top.near!).toFixed(1)}%`;
-      return { text: `${dayWord(macro.at, now)} ${hm(macro.at)} 的 ${macro.label}，可能让 ${top.e.symbol} ${line}，${gap}。`, hot: gap };
-    }
-    if (review) return { text: `${dayWord(review.at, now)} ${hm(review.at)} ${review.symbol} 到复查日，值守会自动开会。`, hot: `${review.symbol} 到复查日` };
-    if (top) return { text: `最近的触发线是 ${top.e.symbol}，还差 ${Math.abs(top.near!).toFixed(1)}%，暂时不用管。` };
-    return { text: "在盯的决议只剩日期条件，到日子会自动复查。" };
+    const close = rows.filter((r) => r.near !== undefined && Math.abs(r.near) < 3);
+    if (close.length && macro)
+      return close.map((r) => {
+        const line = r.near! < 0 ? `跌破 ${px(r.c.lo)}` : `涨过 ${px(r.c.hi)}`;
+        const gap = `离触发线 ${Math.abs(r.near!).toFixed(1)}%`;
+        return { text: `${dayWord(macro.at, now)} ${hm(macro.at)} 的 ${macro.label}，可能让 ${r.e.symbol} ${line}，${gap}。`, hot: gap, cite: cite(r) };
+      });
+    if (review) return [{ text: `${dayWord(review.at, now)} ${hm(review.at)} ${review.symbol} 到复查日，值守会自动开会。`, hot: `${review.symbol} 到复查日` }];
+    if (top) return [{ text: `最近的触发线是 ${top.e.symbol}，还差 ${Math.abs(top.near!).toFixed(1)}%，暂时不用管。`, cite: cite(top) }];
+    return [{ text: "在盯的决议只剩日期条件，到日子会自动复查。" }];
   })();
 
   // ---- ticker (from v4, trimmed)
@@ -325,8 +340,14 @@ export function renderHtml(s: Status): string {
   const nowHm = hm(now);
 
   const light = `--bg:#f5f3ee;--panel:#f5f3ee;--ink:#1c1b19;--ink2:#6f6b64;--ink3:#a8a39a;--line:#dcd8cf;--line2:#e7e3da;--accent:#3d8a67;--accent-soft:rgba(61,138,103,.10);--warn:#c4442c;--warn-soft:rgba(196,68,44,.09);color-scheme:light`;
-  const hotAt = conclusion.hot ? conclusion.text.lastIndexOf(conclusion.hot) : -1;
-  const conclHtml = hotAt >= 0 ? `${esc(conclusion.text.slice(0, hotAt))}<em>${esc(conclusion.hot)}</em>${esc(conclusion.text.slice(hotAt + conclusion.hot!.length))}` : esc(conclusion.text);
+  const claimHtml = (c: Claim) => {
+    const at = c.hot ? c.text.lastIndexOf(c.hot) : -1;
+    return at >= 0 ? `${esc(c.text.slice(0, at))}<em>${esc(c.hot!)}</em>${esc(c.text.slice(at + c.hot!.length))}` : esc(c.text);
+  };
+  const slides = claims
+    .map((c, i) => `<div class="dk-slide${i ? "" : " on"}"><h1 class="dk-concl" title="${esc(c.text)}">${claimHtml(c)}</h1>${c.cite ? `<div class="dk-cite">${c.cite}</div>` : ""}</div>`)
+    .join("");
+  const pager = claims.length > 1 ? `<div class="dk-pager" role="tablist">${claims.map((_, i) => `<button class="${i ? "" : "on"}" aria-label="第 ${i + 1} 条"></button>`).join("")}<span>${claims.length} 只临近触发线，轮流显示</span></div>` : "";
   return `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="300">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>圆桌派 · 事件表盘</title><link rel="icon" href="${FAVICON}">
@@ -348,9 +369,14 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .dk-pill i{width:7px;height:7px;border-radius:50%;background:currentColor;animation:dk-breathe 2.4s ease-in-out infinite}
 .dk-pill.warn,.dk-pill.bad{color:var(--warn)}
 .dk-pill.idle{color:var(--ink2)}
-.dk-stamp{margin-left:auto}
+.dk-stamp{margin-left:18px}
+.dk-clocks{margin-left:auto;display:flex;gap:14px;align-items:center;color:var(--ink2)}.dk-clocks b{font-weight:500;color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.dk-mkt{padding:1px 7px;border-radius:9px;border:1px solid var(--line);font-size:11px}.dk-mkt.open{color:var(--accent);border-color:currentColor}
 .dk-concl{margin:0;font-size:clamp(26px,2.5vw,44px);font-weight:300;letter-spacing:.02em;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dk-concl em{font-style:normal;color:var(--warn);border-bottom:1px solid currentColor}
+.dk-slides{display:grid}.dk-slide{grid-area:1/1;opacity:0;visibility:hidden;transition:opacity .5s}.dk-slide.on{opacity:1;visibility:visible}
+.dk-cite{margin-top:6px;font-size:12.5px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dk-cite a{color:var(--ink2);text-decoration:none;border-bottom:1px dotted currentColor}.dk-cite a:hover{color:var(--ink)}
+.dk-pager{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink3)}.dk-pager button{width:18px;height:3px;padding:0;border:0;border-radius:2px;background:var(--line);cursor:pointer}.dk-pager button.on{background:var(--warn)}.dk-pager span{margin-left:6px}
 @keyframes dk-breathe{50%{opacity:.3}}
 /* ticker */
 .dk-ticker{height:34px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);overflow:hidden;position:relative;font-size:12px;color:var(--ink2);flex:none}
@@ -452,8 +478,8 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style></head><body>
 <header class="dk-top">
-  <div class="dk-meta"><span class="dk-brand">${LOGO}圆桌派<small>ROUNDTABLE PI</small></span><span class="dk-pill ${level}"><i></i>${esc(pill)}</span><span class="dk-stamp">数据 ${esc(dayWord(now, now))} ${nowHm} · 只给建议，从不下单</span></div>
-  <h1 class="dk-concl" title="${esc(conclusion.text)}">${conclHtml}</h1>
+  <div class="dk-meta"><span class="dk-brand">${LOGO}圆桌派<small>ROUNDTABLE PI</small></span><span class="dk-pill ${level}"><i></i>${esc(pill)}</span><span class="dk-clocks"><span>本地 <b data-tz="">--:--:--</b></span><span>美东 <b data-tz="America/New_York">--:--:--</b></span><span class="dk-mkt" data-days="${esc(JSON.stringify(Object.fromEntries([...marketDays(now.getFullYear()), ...marketDays(now.getFullYear() + 1)].map((d) => [d.date, d]))))}"></span></span><span class="dk-stamp">数据 ${esc(dayWord(now, now))} ${nowHm} · 只给建议，从不下单</span></div>
+  <div class="dk-slides">${slides}</div>${pager}
 </header>
 <div class="dk-ticker" aria-label="行情滚动条"><div class="dk-track"><div>${tickHtml}</div><div aria-hidden="true">${tickHtml}</div></div></div>
 <main class="dk-main">
@@ -481,6 +507,40 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
   </section>
 </main>
 <script>
+const PAGE_LOAD = Date.now();
+{
+  // Local and New York clocks, plus the US market session (regular 9:30–16:00 ET, Mon–Fri; exchange holidays not counted).
+  const nowAt = () => new Date(Date.now() + (document.documentElement.dataset.now ? Date.parse(document.documentElement.dataset.now) - PAGE_LOAD : 0));
+  const fmt = (tz) => new Intl.DateTimeFormat("en-GB", { timeZone: tz || undefined, hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const clocks = [...document.querySelectorAll(".dk-clocks b")].map((el) => [el, fmt(el.dataset.tz)]);
+  const ny = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", weekday: "short", hour: "numeric", minute: "numeric", hour12: false });
+  const mkt = document.querySelector(".dk-mkt");
+  const days = JSON.parse(mkt.dataset.days || "{}"); // NYSE holidays and 13:00 early closes, by ET date
+  const tickClock = () => {
+    const t = nowAt();
+    for (const [el, f] of clocks) el.textContent = f.format(t);
+    const p = Object.fromEntries(ny.formatToParts(t).map((x) => [x.type, x.value]));
+    const m = (Number(p.hour) % 24) * 60 + Number(p.minute), wk = !["Sat", "Sun"].includes(p.weekday);
+    const day = days[p.year + "-" + p.month + "-" + p.day];
+    const close = day?.close ? 780 : 960, post = day?.close ? 1020 : 1200; // early close: 13:00, after-hours to 17:00
+    const [txt, open] = !wk ? ["周末休市", false] : day && !day.close ? ["休市 · " + day.name, false]
+      : m >= 570 && m < close ? [day ? "美股盘中 · 13:00 提前收盘" : "美股盘中", true] : m >= 240 && m < 570 ? [day ? "盘前 · 今天 13:00 收盘" : "盘前", false] : m >= close && m < post ? ["盘后", false] : ["休市", false];
+    mkt.textContent = txt; mkt.classList.toggle("open", open);
+  };
+  tickClock(); setInterval(tickClock, 1000);
+}
+{
+  const slides = [...document.querySelectorAll(".dk-slide")], dots = [...document.querySelectorAll(".dk-pager button")];
+  if (slides.length > 1) {
+    let i = 0, hold = false;
+    const show = (n) => { i = (n + slides.length) % slides.length; slides.forEach((el, k) => el.classList.toggle("on", k === i)); dots.forEach((el, k) => el.classList.toggle("on", k === i)); };
+    dots.forEach((d, k) => d.addEventListener("click", () => show(k)));
+    const top = document.querySelector(".dk-top");
+    top.addEventListener("mouseenter", () => (hold = true));
+    top.addEventListener("mouseleave", () => (hold = false));
+    setInterval(() => { if (!hold && !matchMedia("(prefers-reduced-motion: reduce)").matches) show(i + 1); }, 8000);
+  }
+}
 {
   const root = document.documentElement;
   const off = root.dataset.now ? Date.parse(root.dataset.now) - Date.now() : 0;
