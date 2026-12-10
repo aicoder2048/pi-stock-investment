@@ -13,11 +13,11 @@
  * the old plan and what happened; if that review fails the entry goes back to "open".
  * Past its expiry without triggering → "expired".
  *
- * Safety: at most WATCH_MAX_REVIEWS (default 3) committee runs a day, counted in
- * journal/watch-log.jsonl; COMMITTEE_WATCH=off turns the whole check off.
+ * Every triggered item is reviewed the same evening (no daily cap: each review runs on the Codex
+ * subscription). Runs are logged in journal/watch-log.jsonl; COMMITTEE_WATCH=off turns the check off.
  */
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, loadJournal, saveJournal, type Condition, type Entry } from "../extensions/journal";
 import { dataKey, getDaily, ROOT, type Row } from "../extensions/market-data";
@@ -109,14 +109,6 @@ function log(rec: Record<string, unknown>, root = ROOT) {
   appendFileSync(logFile(root), JSON.stringify({ at: new Date().toISOString(), ...rec }) + "\n");
 }
 
-export function reviewsToday(today: string, root = ROOT): number {
-  if (!existsSync(logFile(root))) return 0;
-  return readFileSync(logFile(root), "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => JSON.parse(l))
-    .filter((r) => r.event === "review" && eastern(r.at).date === today).length;
-}
 
 // ============================================================================
 // Run
@@ -136,7 +128,6 @@ if (import.meta.main) {
     console.log("检查已关闭（COMMITTEE_WATCH=off）。");
     process.exit(0);
   }
-  const max = Number(process.env.WATCH_MAX_REVIEWS ?? 3);
   const today = eastern(new Date().toISOString()).date;
   const entries = loadJournal();
   const open = entries.filter((e) => e.status === "open");
@@ -168,19 +159,12 @@ if (import.meta.main) {
   }
   if (!dry) saveJournal(entries);
 
-  let budget = Math.max(0, max - reviewsToday(today));
   for (const { e, hit } of hits) {
     const what = `#${e.id} ${e.symbol}：${hit.date} ${hit.trigger}${hit.label ? `（${hit.label}）` : ""}`;
     if (dry) {
       console.log(`  ▶ 会触发 ${what}`);
       continue;
     }
-    if (budget <= 0) {
-      console.log(`  ⏸ ${what}：今天已经开了 ${max} 次会（WATCH_MAX_REVIEWS），明天再处理`);
-      log({ event: "deferred", id: e.id, symbol: e.symbol });
-      continue;
-    }
-    budget--;
     console.log(`  ▶ 触发 ${what} → 召集投委会`);
     const fresh = loadJournal(); // reload: a review records into the journal
     Object.assign(fresh.find((x) => x.id === e.id)!, { status: "triggered", updated: new Date().toISOString(), note: `${hit.date} ${hit.trigger}` });

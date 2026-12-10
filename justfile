@@ -47,7 +47,7 @@ schedule cmd="status":
     @bun scripts/schedule.ts {{cmd}}
 
 # Closes vs. the journal's review conditions; convenes the committee only for what triggered.
-# COMMITTEE_WATCH=off disables it; WATCH_MAX_REVIEWS (default 3) caps committee runs a day.
+# COMMITTEE_WATCH=off disables it.
 [group('2 自主运行')]
 [doc('检查决议台账，触发了才开会：just watch，加 --dry-run 只看不做')]
 watch *args:

@@ -35,7 +35,7 @@ export function marketDays(year: number): MarketDay[] {
   const goodFriday = new Date(Date.UTC(y, em - 1, ed - 2)).toISOString().slice(0, 10);
   const thanks = nth(y, 11, 4, 4);
   const out: (MarketDay | undefined)[] = [
-    (() => { const d = observed(y, 1, 1, false); return d && { date: d, name: "元旦" }; })(),
+    (() => { const d = observed(y, 1, 1, false); return d ? { date: d, name: "元旦" } : undefined; })(),
     { date: iso(y, 1, nth(y, 1, 1, 3)), name: "马丁·路德·金纪念日" },
     { date: iso(y, 2, nth(y, 2, 1, 3)), name: "总统日" },
     { date: goodFriday, name: "耶稣受难日" },
@@ -51,4 +51,21 @@ export function marketDays(year: number): MarketDay[] {
     ...([1, 2, 3, 4].includes(dow(y, 12, 24)) ? [{ date: iso(y, 12, 24), name: "平安夜", close: "13:00" as const }] : []),
   ];
   return out.filter((x): x is MarketDay => !!x).sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** Whether a US Eastern date (YYYY-MM-DD) has a stock market session (early closes count). */
+export function isTradingDay(date: string): boolean {
+  const w = new Date(date + "T12:00:00Z").getUTCDay();
+  if (w === 0 || w === 6) return false;
+  return !marketDays(Number(date.slice(0, 4))).some((d) => d.date === date && !d.close);
+}
+
+/** The first trading day strictly after a date. */
+export function nextTradingDay(date: string): string {
+  let t = Date.parse(date + "T12:00:00Z");
+  for (;;) {
+    t += 86_400_000;
+    const d = new Date(t).toISOString().slice(0, 10);
+    if (isTradingDay(d)) return d;
+  }
 }

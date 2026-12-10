@@ -187,7 +187,7 @@ flowchart LR
 
 - 只盯台账里有的代码，不会主动寻找新机会（下一阶段）。
 - 不知道你实际买卖了什么，除非你更新 `portfolio.json`。
-- 自主程度有上限：每天最多开 3 次会；只用 Codex 订阅，不会自动换成按量计费的模型；`COMMITTEE_WATCH=off` 随时暂停。
+- 自主程度有边界：只用 Codex 订阅，不会自动换成按量计费的模型；`COMMITTEE_WATCH=off` 随时暂停。
 
 ### 决议台账和复查条件
 
@@ -235,7 +235,7 @@ just brief                # 现在生成一份今日简报
 
 - 有事才找你（通知 + 播报 + PDF），没事就安静。
 - Mac 睡眠错过的任务唤醒后补跑；关机时不跑。
-- 安全阀：每天最多开 3 次会（`WATCH_MAX_REVIEWS`）；`COMMITTEE_WATCH=off` 暂停；日志在 `logs/schedule/`。
+- 安全阀：`COMMITTEE_WATCH=off` 暂停；日志在 `logs/schedule/`。
 - 移动了项目目录或换了时区，重新 `just schedule install`。
 
 ## 命令一览（just）

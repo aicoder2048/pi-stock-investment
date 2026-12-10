@@ -297,7 +297,6 @@ just schedule uninstall   # 卸载
 | 项目 | 说明 |
 |---|---|
 | 不下单 | 系统只出建议，没有任何交易接口 |
-| 每天上限 | 最多自动开 3 次会（`WATCH_MAX_REVIEWS`），超出的留到第二天 |
 | 只用订阅 | 自动运行固定用 Codex 订阅，不会换成按量计费的模型 |
 | 随时暂停 | 在 `.env` 里写 `COMMITTEE_WATCH=off`，或 `just schedule uninstall` |
 | 失败可重试 | 自动开会失败时，台账那一条恢复"等待"，下次再试 |

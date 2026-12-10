@@ -3,7 +3,7 @@
 // 左栏：在盯的股票离触发线多远；右栏：24 小时以后的事 + 2 行值守证据。
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { marketDays } from "./market-hours";
+import { marketDays } from "../extensions/market-hours";
 import { corridor, episodes, etTime, summary, type Status } from "./dashboard";
 import { ROOT } from "../extensions/market-data";
 
@@ -245,7 +245,7 @@ export function renderHtml(s: Status): string {
       const onDial = next && next.timed && next.at.getTime() < endOfWin;
       return `<div class="dk-stock${near ? " is-near" : ""}">
         <div class="dk-sh"><b class="dk-sym">${esc(e.symbol)}</b><span class="dk-px">${esc(px(e.lastClose?.c))}</span>${
-          fresh ? `<a class="dk-new" href="${esc(fileUrl(fresh.report))}">新决议 #${fresh.id} ↗</a>` : ""
+          fresh ? `<a class="dk-new" target="_blank" rel="noopener" href="${esc(fileUrl(fresh.report))}">新决议 #${fresh.id} ↗</a>` : ""
         }<span class="dk-gap${near ? " hot" : ""}">${r.near !== undefined ? `差 ${Math.abs(r.near).toFixed(1)}%` : "无价格线"}</span></div>
         <div class="dk-bar"><i class="dk-mid"></i>${fill}${mark(lo, "lo")}${mark(hi, "hi")}<i class="dk-cur"></i></div>
         <div class="dk-ends"><span class="${nearSide === "lo" && near ? "hot" : ""}">${lo !== undefined ? `▼ ${esc(px(c.lo))} · ${pct(lo)}` : "下方无线"}</span><span class="${nearSide === "hi" && near ? "hot" : ""}">${hi !== undefined ? `▲ ${esc(px(c.hi))} · ${pct(hi)}` : "上方无线"}</span></div>
@@ -285,7 +285,7 @@ export function renderHtml(s: Status): string {
         const t = new Date(p.at);
         const bad = p.steps.some((x) => x.kind === "failed");
         const rep = p.steps.find((x) => x.report)?.report;
-        return `<div class="dk-ev${bad ? " bad" : ""}"><span class="dk-ok">${bad ? "!" : "✓"}</span><span class="dk-et">${esc(dayWord(t, now))} ${hm(t)}</span><span class="dk-ew">${esc(p.title)} · ${rep ? `<a href="${esc(fileUrl(rep))}">${esc(p.outcome)}</a>` : esc(p.outcome)}</span><span class="dk-ago">${ago(t.getTime(), nowMs)}</span></div>`;
+        return `<div class="dk-ev${bad ? " bad" : ""}"><span class="dk-ok">${bad ? "!" : "✓"}</span><span class="dk-et">${esc(dayWord(t, now))} ${hm(t)}</span><span class="dk-ew">${esc(p.title)} · ${rep ? `<a target="_blank" rel="noopener" href="${esc(fileUrl(rep))}">${esc(p.outcome)}</a>` : esc(p.outcome)}</span><span class="dk-ago">${ago(t.getTime(), nowMs)}</span></div>`;
       }).join("")
     : `<div class="dk-ev"><span class="dk-ok">·</span><span class="dk-ew">还没有值守记录</span></div>`;
 
@@ -301,8 +301,8 @@ export function renderHtml(s: Status): string {
     if (!l || l.distancePct === undefined || !close) return "";
     const line = l.distancePct < 0 ? r.c.lo : r.c.hi;
     const csv = `data/${r.e.symbol.toUpperCase()}.csv`;
-    return `依据：<a href="${esc(fileUrl(csv))}" title="${esc(csv)}">${esc(r.e.symbol)} ${esc(md(new Date(close.date + "T12:00:00")))} 收盘 ${esc(px(close.c))}</a>`
-      + ` · 触发线 ${esc(px(line))} 来自 ${r.e.report ? `<a href="${esc(fileUrl(r.e.report))}">#${r.e.id} 决议</a>` : `#${r.e.id} 决议`}的复查条件「${esc(l.text)}」`
+    return `依据：<a target="_blank" rel="noopener" href="${esc(fileUrl(csv))}" title="${esc(csv)}">${esc(r.e.symbol)} ${esc(md(new Date(close.date + "T12:00:00")))} 收盘 ${esc(px(close.c))}</a>`
+      + ` · 触发线 ${esc(px(line))} 来自 ${r.e.report ? `<a target="_blank" rel="noopener" href="${esc(fileUrl(r.e.report))}">#${r.e.id} 决议</a>` : `#${r.e.id} 决议`}的复查条件「${esc(l.text)}」`
       + ` · (${esc(px(line))} − ${esc(px(close.c))}) ÷ ${esc(px(close.c))} = ${esc(pct(l.distancePct))}`;
   };
   type Claim = { text: string; hot?: string; cite?: string };

@@ -23,7 +23,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ROOT } from "./market-data";
+import { dataKey, ROOT } from "./market-data";
+import { nextTradingDay } from "./market-hours";
 
 export const DEFAULT_EXPIRY_DAYS = 30;
 
@@ -79,6 +80,28 @@ export function parseConditions(answer: string, symbol: string): Parsed {
     else out.unparsed.push(line);
   }
   return out;
+}
+
+/** The earliest review date for a decision made at `when`: the first trading day after its US Eastern
+ *  date (crypto: the next day), so a review always has at least one new session to look at. */
+export function earliestReview(when: Date, crypto = false): string {
+  const et = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(when);
+  return crypto ? new Date(Date.parse(et + "T12:00:00Z") + 86_400_000).toISOString().slice(0, 10) : nextTradingDay(et);
+}
+
+/** Moves date conditions earlier than `earliest` to it (the PM sometimes writes the decision's own day). */
+export function clampDates(triggers: Trigger[], earliest: string): Trigger[] {
+  const prev = new Date(Date.parse(earliest + "T12:00:00Z") - 86_400_000).toISOString().slice(0, 10);
+  return triggers.map((t) => {
+    const early = t.all.filter((c) => c.kind === "date" && (c.op === ">=" ? c.value < earliest : c.value < prev));
+    if (!early.length) return t;
+    const was = early.map((c) => c.value).join("、");
+    return {
+      text: t.text.replace(/日期\s*(?:>=|≥|>|＞)\s*\d{4}-\d{2}-\d{2}/g, (m) => (early.some((c) => m.endsWith(c.value as string)) ? `日期 >= ${earliest}` : m)),
+      label: `${t.label ? t.label + "；" : ""}原定 ${was}，顺延到最早复查日 ${earliest}`,
+      all: t.all.map((c) => (early.includes(c) ? { kind: "date" as const, op: ">=" as const, value: earliest } : c)),
+    };
+  });
 }
 
 const describeOp: Record<Op, string> = { ">": "高于", ">=": "不低于", "<": "低于", "<=": "不高于" };
@@ -142,6 +165,7 @@ export function recordDecision(
 ): Entry {
   const symbol = o.symbol.toUpperCase();
   const p = parseConditions(o.answer, symbol);
+  p.triggers = clampDates(p.triggers, earliestReview(o.when, dataKey(symbol).source === "binance"));
   const entries = loadJournal(root);
   const now = o.when.toISOString();
   if (p.found)

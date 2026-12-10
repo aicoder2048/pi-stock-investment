@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { marketDays } from "./market-hours";
+import { isTradingDay, marketDays, nextTradingDay } from "./market-hours";
 
 const full = (y: number) => marketDays(y).filter((d) => !d.close).map((d) => d.date);
 const early = (y: number) => marketDays(y).filter((d) => d.close).map((d) => d.date);
@@ -26,4 +26,11 @@ describe("marketDays", () => {
     expect(full(2027)).toContain("2027-12-24");
     expect(early(2027)).not.toContain("2027-12-24");
   });
+});
+
+describe("nextTradingDay", () => {
+  test("weekday to the next weekday", () => expect(nextTradingDay("2026-12-10")).toBe("2026-12-11"));
+  test("Friday to Monday", () => expect(nextTradingDay("2026-12-11")).toBe("2026-12-14"));
+  test("skips Christmas", () => expect(nextTradingDay("2026-12-24")).toBe("2026-12-28"));
+  test("an early close is a trading day", () => expect(isTradingDay("2026-11-27")).toBe(true));
 });

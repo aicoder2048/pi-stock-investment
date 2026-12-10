@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeEntry, describe as say, formatEntry, loadJournal, parseConditions, recordDecision } from "./journal";
+import { clampDates, closeEntry, describe as say, earliestReview, formatEntry, loadJournal, parseConditions, recordDecision } from "./journal";
 
 const BLOCK = [
   "## 投委会决议",
@@ -78,5 +78,29 @@ describe("journal store", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("earliest review date", () => {
+  test("a decision made overnight before the open reviews the next trading day, not the same day", () => {
+    expect(earliestReview(new Date("2026-12-10T08:40:00Z"))).toBe("2026-12-11"); // 03:40 ET Thursday
+  });
+  test("a Friday evening decision reviews on Monday", () => {
+    expect(earliestReview(new Date("2026-12-11T22:00:00Z"))).toBe("2026-12-14");
+  });
+  test("crypto: the next calendar day", () => {
+    expect(earliestReview(new Date("2026-12-12T15:00:00Z"), true)).toBe("2026-12-13");
+  });
+  test("a same-day date condition is moved to the earliest review date", () => {
+    const t = clampDates(parseConditions("```复查条件\n日期 >= 2026-12-10 且 收盘 > 700  # CPI 后\n收盘 < 650\n```", "SPY").triggers, "2026-12-11");
+    expect(t[0].text).toBe("日期 >= 2026-12-11 且 收盘 > 700");
+    expect(t[0].all[0]).toEqual({ kind: "date", op: ">=", value: "2026-12-11" });
+    expect(t[0].label).toContain("原定 2026-12-10");
+    expect(t[1].text).toBe("收盘 < 650");
+  });
+  test("a later date is kept", () => {
+    const t = clampDates(parseConditions("```复查条件\n日期 >= 2026-12-15\n```", "SPY").triggers, "2026-12-11");
+    expect(t[0].text).toBe("日期 >= 2026-12-15");
+    expect(t[0].label).toBeUndefined();
   });
 });
