@@ -39,6 +39,10 @@ elif ! curl -sf --max-time 3 http://localhost:11434/api/version >/dev/null; then
   case "$USING" in ollama/*) bad "Ollama 没在运行 → 打开 Ollama.app，或 ollama serve";; *) warn "Ollama 没在运行（当前用云端模型，不影响）";; esac
 else
   ok "Ollama $(curl -s http://localhost:11434/api/version | sed 's/.*"version":"\([^"]*\)".*/\1/') 正在运行"
+  if [ "$(uname)" = Darwin ]; then
+    gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+    case "$USING" in ollama/"$MODEL") [ "$gb" -lt 64 ] && warn "本机内存 ${gb} GB：默认本地模型约 37 GB，建议 64 GB 以上 → 改用 just pi-pm openai（Codex 订阅）或 PI_MODEL=ollama/更小的模型";; esac
+  fi
   models=$(ollama list 2>/dev/null | awk 'NR>1{print $1}')
   if echo "$models" | grep -qx "$MODEL"; then ok "模型 $MODEL 已就绪"
   elif echo "$models" | grep -qx "$BASE"; then bad "缺 1M 上下文版本 → ollama create $MODEL -f Modelfile"
@@ -68,6 +72,7 @@ case "$USING" in
   *) [ "$(pi auth check --model "$USING" --no-refresh 2>/dev/null | tail -1)" = ready ] && ok "本次使用的 ${USING} 已登录" || bad "本次使用的 ${USING} 未登录 → pi auth login ${USING%%/*}";;
 esac
 
+command -v uv >/dev/null && ok "uv 已安装（生成 PDF 报告）" || warn "没有 uv（PDF 报告用，可选）→ curl -LsSf https://astral.sh/uv/install.sh | sh"
 command -v edge-tts >/dev/null && ok "edge-tts 已安装（投委会决议语音播报）" || warn "没有 edge-tts（语音播报用，可选）→ uv tool install edge-tts"
 if [ -n "${POLYGON_API_KEY:-}" ]; then
   code=$(curl -s -o /dev/null -w "%{http_code}" -m 10 -H "Authorization: Bearer ${POLYGON_API_KEY}" "https://api.polygon.io/v3/snapshot/options/SPY?limit=1")

@@ -29,7 +29,7 @@ export interface Job {
 
 export const JOBS: Job[] = [
   { name: "after-close", et: { hour: 16, minute: 45 }, what: "收盘后：更新数据 → 期权成交量 → 检查台账", args: ["/bin/bash", join(ROOT, "scripts/after-close.sh")] },
-  { name: "brief", et: { hour: 8, minute: 30 }, what: "开盘前：今日简报（只通知）", args: [join(homedir(), ".bun/bin/bun"), join(ROOT, "scripts/brief.ts")] },
+  { name: "brief", et: { hour: 8, minute: 30 }, what: "开盘前：今日简报（只通知）", args: [process.execPath, join(ROOT, "scripts/brief.ts")] },
 ];
 
 export const label = (j: Job) => `com.ollamapi.committee.${j.name}`;

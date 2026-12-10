@@ -1,5 +1,6 @@
 {
-  "name": "ollama-pi",
+  "name": "pi-stock-investment",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {

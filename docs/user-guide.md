@@ -22,6 +22,23 @@
 
 # 快速上手
 
+## 准备：安装
+
+| 需要 | 安装 |
+|---|---|
+| pi（agent 框架） | `npm i -g @earendil-works/pi-coding-agent` |
+| just、bun | `brew install just`；bun 的安装命令见 bun.sh 首页 |
+| 项目本身 | `git clone https://github.com/aicoder2048/pi-stock-investment.git`，进目录后 `bun install` |
+| uv、edge-tts（可选） | PDF 报告和语音播报：`uv tool install edge-tts` |
+
+还需要一个模型，三选一：
+
+- **Codex 订阅**（推荐，最省事）：`pi auth login openai-codex`。
+- **DeepSeek**（按量付费）：`pi auth login deepseek`。
+- **本地 Ollama**（免费）：默认模型约 37 GB，建议 64 GB 以上内存的 Apple Silicon Mac；按 `just doctor` 的提示下载。内存不够可以换更小的模型。
+
+语音、通知和定时任务只支持 macOS，其他功能在 Linux 上也能用。
+
 ## 第一步：检查环境
 
 ```bash

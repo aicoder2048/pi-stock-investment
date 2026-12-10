@@ -12,16 +12,42 @@
 | 一条命令 | `just review NVDA` | 不进界面，跑完一次投委会，出 PDF、通知、播报 |
 | 自主运行（Agentic） | `just schedule install` | 投委会自己定下次什么时候再看、自己盯、自己重开会；你只看结果 |
 
+## 安装
+
+| 需要 | 安装 | 说明 |
+|---|---|---|
+| [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) | `npm i -g @earendil-works/pi-coding-agent` | 运行投委会的 agent 框架 |
+| just、bun | `brew install just`；`curl -fsSL https://bun.sh/install \| bash` | 命令行入口、运行脚本和测试 |
+| 一个模型（三选一） | 见下 | |
+| uv、edge-tts（可选） | `curl -LsSf https://astral.sh/uv/install.sh \| sh`；`uv tool install edge-tts` | PDF 报告、语音播报 |
+
+**模型**（第一次建议用云端，最省事）：
+
+- **Codex 订阅**（推荐）：`pi auth login openai-codex`，然后 `just pi-pm openai`。
+- **DeepSeek**（按量付费）：`pi auth login deepseek`，然后 `just pi-pm deepseek`。
+- **本地 Ollama**（默认，免费）：默认模型约 37 GB，**建议 64 GB 以上内存的 Apple Silicon Mac**。安装：`ollama pull robit/qwen4-35b-a3b-obliterated && ollama create qwen4-35b-a3b-obliterated-1m -f Modelfile`。内存不够可以换更小的模型：`PI_MODEL=ollama/<模型名> just pi-pm`。
+
+然后：
+
+```bash
+git clone https://github.com/aicoder2048/pi-stock-investment.git && cd pi-stock-investment
+bun install
+cp .env.example .env      # 填 key，全部可选
+just doctor               # 逐项检查，缺什么会告诉你怎么装
+```
+
+语音播报、通知和定时任务只支持 macOS；其他功能在 Linux 上也能用。
+
 ## 开始
 
 ```bash
 just doctor            # 检查环境：缺什么、怎么装
-just pi-pm             # 打开投委会（默认本地 Ollama 模型）
+just pi-pm openai      # 打开投委会（Codex）；不写模型就用本地 Ollama
 ```
 
 进去后输入 `/guide` 随时看这份说明，`/doctor` 检查环境。
 
-`.env`（私密，不要分享，`just` 启动时自动读入；从模板开始：`cp .env.example .env`）：
+`.env`（私密，不要分享，`just` 启动时自动读入）：
 
 | 变量 | 必需吗 | 用途 |
 |---|---|---|
@@ -229,4 +255,5 @@ just brief                # 现在生成一份今日简报
 - **使用指南（PDF）**：`docs/投资委员会使用指南.pdf`，12 页，适合从头读一遍；源文件 `docs/user-guide.md`，改完用 techdoc-pdf 重新生成。
 - **PDF 技能**：`skills/finance-report-pdf/` 能把 Markdown 做成专业 PDF：`just pdf openai -p "/skill:finance-report-pdf 把 notes.md 做成 PDF 放到 reports/"`。
 - **数据来源**：行情、财报、期权、做空、内部人来自 Yahoo Finance（可能延迟）；宏观来自 FRED 和美联储官网；每日卖空量来自 FINRA；恐惧贪婪指数来自 CNN 和 alternative.me；加密 K 线来自 Binance、资金费率来自 OKX；新闻来自 Google News 和 Yahoo RSS（只有标题和摘要）；期权历史来自 Massive（可选）。只用已收盘的 K 线。
+- **许可证**：MIT，见 `LICENSE`。
 - **测试**：`just test`（离线测试 + 类型检查）；`TA_LIVE=1 just test`（加上在线测试）。
