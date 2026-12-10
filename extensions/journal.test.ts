@@ -126,3 +126,14 @@ describe("decision change", () => {
     expect(decisionChange(undefined, entry(10, "分批建仓", [])).text).toBe("首次决议：买入");
   });
 });
+
+test("盘中 lines parse as intraday price lines", async () => {
+  const { parseConditions, describe: d } = await import("./journal");
+  const p = parseConditions("```复查条件\n盘中 < 330  # 硬止损\nQQQ 盘中 >= 600\n收盘 < 344\n```", "TSLA");
+  expect(p.triggers.map((t) => t.all[0])).toEqual([
+    { kind: "close", symbol: "TSLA", op: "<", value: 330, intraday: true },
+    { kind: "close", symbol: "QQQ", op: ">=", value: 600, intraday: true },
+    { kind: "close", symbol: "TSLA", op: "<", value: 344 },
+  ]);
+  expect(d(p.triggers[0].all[0])).toBe("TSLA 盘中低于 330");
+});

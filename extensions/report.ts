@@ -8,6 +8,8 @@
  *
  * File name: reports/<mmddyy>-<short-description>-<hhmmss>.pdf (local time), e.g.
  * reports/120926-NVDA-现在不抄底-222642.pdf. The description is the ticker plus the recommendation.
+ * Urgent reviews in market hours (COMMITTEE_SESSION=intraday, set by scripts/review.ts --intraday)
+ * go to reports/intraday/<mmddyy>-盘中-<ticker>-<recommendation>-<hhmmss>.pdf, titled 投委会盘中决议.
  *
  * On by default; /report off|on|status (per session). COMMITTEE_REPORT=off starts it off.
  * Works in interactive and -p mode. A failed render is reported, never thrown.
@@ -15,7 +17,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,8 +55,8 @@ export function findRecommendation(answer: string): string | undefined {
 const pad = (n: number) => String(n).padStart(2, "0");
 
 /** reports/<mmddyy>-<short-description>-<hhmmss>.pdf, local time. */
-export function reportName(question: string, answer: string, when: Date): string {
-  const desc = [findTicker(question, answer), findRecommendation(answer) ?? "投委会决议"]
+export function reportName(question: string, answer: string, when: Date, intraday = false): string {
+  const desc = [intraday ? "盘中" : "", findTicker(question, answer), findRecommendation(answer) ?? "投委会决议"]
     .filter(Boolean)
     .join("-")
     .replace(/[\\/:*?"<>|\s]+/g, "-");
@@ -116,9 +118,10 @@ function run(cmd: string, args: string[], cwd: string): Promise<string> {
 }
 
 /** Renders the report; returns the PDF path. */
-export async function saveReport(o: { question: string; answer: string; model: string; when: Date; experts: Attendance[]; dir?: string }): Promise<string> {
-  const dir = o.dir ?? join(ROOT, "reports");
-  const out = join(dir, reportName(o.question, o.answer, o.when));
+export async function saveReport(o: { question: string; answer: string; model: string; when: Date; experts: Attendance[]; dir?: string; intraday?: boolean }): Promise<string> {
+  const dir = o.dir ?? join(ROOT, "reports", ...(o.intraday ? ["intraday"] : []));
+  mkdirSync(dir, { recursive: true });
+  const out = join(dir, reportName(o.question, o.answer, o.when, o.intraday));
   const tmp = mkdtempSync(join(tmpdir(), "committee-report-"));
   const md = join(tmp, "report.md");
   writeFileSync(md, reportMarkdown(o));
@@ -128,7 +131,7 @@ export async function saveReport(o: { question: string; answer: string; model: s
     "uv",
     [
       "run", "--quiet", "--with", "reportlab", "python", join(ROOT, "skills/finance-report-pdf/scripts/md2pdf.py"), md, out,
-      "--title", `${updated ? "投委会决议（更新）" : "投委会决议"}${ticker ? ` · ${ticker}` : ""}`,
+      "--title", `${o.intraday ? "投委会盘中决议" : updated ? "投委会决议（更新）" : "投委会决议"}${ticker ? ` · ${ticker}` : ""}`,
       "--meta", `${stamp(o.when)} · ${o.model}`,
       "--footer", `圆桌派 Roundtable Pi · ${stamp(o.when)}`,
       "--logo", join(ROOT, "assets/logo/roundtable-pi.png"),
@@ -157,7 +160,7 @@ export default function reportExtension(pi: ExtensionAPI) {
     if (enabled) {
       try {
         // awaited so -p runs don't exit before the PDF is written (takes about a second)
-        const path = await saveReport({ question, answer, model, when, experts: attendance(e.messages) });
+        const path = await saveReport({ question, answer, model, when, experts: attendance(e.messages), intraday: process.env.COMMITTEE_SESSION === "intraday" });
         rel = path.startsWith(ROOT + "/") ? path.slice(ROOT.length + 1) : path;
         say(`投委会报告已保存：${rel}`, "info");
       } catch (err) {

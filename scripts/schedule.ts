@@ -9,6 +9,7 @@
  * Jobs (weekdays, US Eastern, converted to this Mac's time zone at install):
  *   after-close 16:45  scripts/after-close.sh: update data → option volume → just watch
  *   brief       08:45  scripts/brief.ts: the pre-open brief (notification only; 15 minutes after the 8:30 releases so FRED has them)
+ *   intraday    10:30, 11:30 … 15:30  scripts/intraday.ts: hourly while the market is open (alerts; urgent reviews)
  *
  * launchd runs a job missed while the Mac slept when it wakes; not when it was shut down.
  * The PATH of the installing shell is stored in the job, so bun / just / pi / edge-tts resolve.
@@ -21,8 +22,9 @@ import { join } from "node:path";
 import { ROOT } from "../extensions/market-data";
 
 export interface Job {
-  name: "after-close" | "brief";
-  et: { hour: number; minute: number };
+  name: "after-close" | "brief" | "intraday";
+  et: { hour: number; minute: number }; // the first run of the day
+  more?: { hour: number; minute: number }[]; // later runs the same day
   what: string;
   args: string[];
 }
@@ -30,7 +32,17 @@ export interface Job {
 export const JOBS: Job[] = [
   { name: "after-close", et: { hour: 16, minute: 45 }, what: "收盘后：更新数据 → 期权成交量 → 检查台账", args: ["/bin/bash", join(ROOT, "scripts/after-close.sh")] },
   { name: "brief", et: { hour: 8, minute: 45 }, what: "开盘前：今日简报（只通知）", args: [process.execPath, join(ROOT, "scripts/brief.ts")] },
+  {
+    name: "intraday",
+    et: { hour: 10, minute: 30 },
+    more: [11, 12, 13, 14, 15].map((hour) => ({ hour, minute: 30 })),
+    what: "盘中：每小时看一次价格线（提醒；越线明显才紧急开会）",
+    args: [process.execPath, join(ROOT, "scripts/intraday.ts")],
+  },
 ];
+
+/** Every run of a job in a day, US Eastern. */
+export const runTimes = (j: Job) => [j.et, ...(j.more ?? [])];
 
 export const label = (j: Job) => `com.ollamapi.committee.${j.name}`;
 const agentsDir = () => join(homedir(), "Library", "LaunchAgents");
@@ -62,10 +74,13 @@ export function fromEastern(hour: number, minute: number, tz: string, at = new D
 
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-export function plist(j: Job, local: { hour: number; minute: number; dayShift: number }, env: { PATH: string }, root = ROOT): string {
-  const days = [1, 2, 3, 4, 5].map((d) => ((d + local.dayShift + 7) % 7));
-  const cal = days
-    .map((d) => `      <dict><key>Weekday</key><integer>${d}</integer><key>Hour</key><integer>${local.hour}</integer><key>Minute</key><integer>${local.minute}</integer></dict>`)
+type Local = { hour: number; minute: number; dayShift: number };
+
+export function plist(j: Job, local: Local | Local[], env: { PATH: string }, root = ROOT): string {
+  const cal = (Array.isArray(local) ? local : [local])
+    .flatMap((t) =>
+      [1, 2, 3, 4, 5].map((d) => `      <dict><key>Weekday</key><integer>${(d + t.dayShift + 7) % 7}</integer><key>Hour</key><integer>${t.hour}</integer><key>Minute</key><integer>${t.minute}</integer></dict>`),
+    )
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -106,13 +121,14 @@ function install() {
   const PATH = (process.env.PATH ?? "").split(":").filter((p) => p && !p.includes("/tmp/")).join(":");
   for (const j of JOBS) {
     const local = fromEastern(j.et.hour, j.et.minute, tz());
+    const locals = runTimes(j).map((t) => fromEastern(t.hour, t.minute, tz()));
     launchctl("bootout", `gui/${uid()}/${label(j)}`); // ignore "not loaded"
-    writeFileSync(plistPath(j), plist(j, local, { PATH }));
+    writeFileSync(plistPath(j), plist(j, locals, { PATH }));
     const r = launchctl("bootstrap", `gui/${uid()}`, plistPath(j));
     const days = [1, 2, 3, 4, 5].map((d) => WEEK[(d + local.dayShift + 7) % 7]).join("");
     console.log(
       r.status === 0
-        ? `✅ ${j.name}：美东 ${hhmm(j.et)} = 本地（${tz()}）周${days} ${hhmm(local)} · ${j.what}`
+        ? `✅ ${j.name}：美东 ${runTimes(j).map(hhmm).join("、")} = 本地（${tz()}）周${days} ${locals.map(hhmm).join("、")} · ${j.what}`
         : `❌ ${j.name} 没装上：${(r.stderr || r.stdout).trim()}`,
     );
   }
@@ -137,7 +153,7 @@ function status() {
     const local = fromEastern(j.et.hour, j.et.minute, tz());
     const exit = r.stdout.match(/last exit code = (.+)/)?.[1]?.trim() ?? "还没运行过";
     const runs = r.stdout.match(/runs = (\d+)/)?.[1] ?? "0";
-    console.log(`✅ ${j.name}：本地 ${hhmm(local)}（美东 ${hhmm(j.et)}），已运行 ${runs} 次，上次退出码 ${exit} · ${j.what}`);
+    console.log(`✅ ${j.name}：本地 ${runTimes(j).map((t) => hhmm(fromEastern(t.hour, t.minute, tz()))).join("、")}（美东 ${runTimes(j).map(hhmm).join("、")}），已运行 ${runs} 次，上次退出码 ${exit} · ${j.what}`);
     const log = join(logDir(), `${j.name}.log`);
     if (existsSync(log)) {
       const lines = readFileSync(log, "utf8").trimEnd().split("\n");

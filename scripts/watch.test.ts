@@ -63,3 +63,13 @@ test("review context carries the old plan and what happened", () => {
   expect(t).toContain("2026-12-11 收盘时满足：NVDA 收盘高于 150.5（收复 SMA20）；实际 NVDA 收盘 151");
   expect(t).toContain("- 进场：收复 150.5");
 });
+
+test("after the close, a 盘中 line is checked against the day's low / high", async () => {
+  const { firstHit } = await import("./watch");
+  const { parseConditions } = await import("../extensions/journal");
+  const e: any = { id: 1, created: "2026-12-09T22:00:00Z", symbol: "TSLA", question: "q", triggers: parseConditions("```复查条件\n盘中 < 330\n```", "TSLA").triggers, unparsed: [], expires: "2027-01-09", status: "open" };
+  const bar = (date: string, l: number, c: number) => ({ date, o: c, h: c + 5, l, c, adj: c, v: 0 });
+  const hit = firstHit(e, { TSLA: [bar("2026-12-09", 340, 349), bar("2026-12-10", 328.5, 346)] }, "2026-12-10");
+  expect(hit?.date).toBe("2026-12-10");
+  expect(hit?.closes).toEqual({ TSLA: 328.5 });
+});

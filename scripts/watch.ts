@@ -56,21 +56,24 @@ export interface Hit {
  * The first day after the decision on which a trigger turned true. Each line starts from its
  * state on the last bar the decision saw, so a line already true then ("收盘 < 150" at 133)
  * fires only after it has been false and becomes true again.
- * closes: symbol → bars. A close condition on a day its symbol has no bar is not met.
+ * closes: symbol → bars. A close condition on a day its symbol has no bar is not met. An intraday
+ * line ("盘中 < 330") uses the day's low or high, so a cross the hourly check missed is still found.
  */
 export function firstHit(entry: Entry, closes: Record<string, Row[]>, from: string): Hit | undefined {
-  const byDay: Record<string, Map<string, number>> = {};
-  for (const [sym, rows] of Object.entries(closes)) byDay[sym] = new Map(rows.map((r) => [r.date, r.c]));
+  const byDay: Record<string, Map<string, Row>> = {};
+  for (const [sym, rows] of Object.entries(closes)) byDay[sym] = new Map(rows.map((r) => [r.date, r]));
   const all = [...new Set(Object.values(byDay).flatMap((m) => [...m.keys()]))].sort();
   const base = all.filter((d) => d < from).at(-1);
   const days = all.filter((d) => d >= from);
   const holds = (t: Entry["triggers"][number], d: string, seen: Record<string, number> = {}) =>
     t.all.every((c: Condition) => {
       if (c.kind === "date") return c.op === ">" ? d > c.value : d >= c.value;
-      const close = byDay[c.symbol]?.get(d);
-      if (close === undefined) return false;
-      seen[c.symbol] = Math.round(close * 100) / 100;
-      return cmp(close, c.op, c.value);
+      const bar = byDay[c.symbol]?.get(d);
+      if (bar === undefined) return false;
+      // an intraday line is met when the session's low (for < / <=) or high (for > / >=) crosses it
+      const px = c.intraday ? (c.op === "<" || c.op === "<=" ? bar.l : bar.h) : bar.c;
+      seen[c.symbol] = Math.round(px * 100) / 100;
+      return cmp(px, c.op, c.value);
     });
   const prev = entry.triggers.map((t) => (base ? holds(t, base) : false));
   for (const d of days) {

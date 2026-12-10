@@ -33,7 +33,9 @@ export const DEFAULT_EXPIRY_DAYS = 30;
 // ============================================================================
 
 export type Op = ">" | ">=" | "<" | "<=";
-export type Condition = { kind: "close"; symbol: string; op: Op; value: number } | { kind: "date"; op: ">=" | ">"; value: string };
+/** A price line. `intraday`: "盘中 < 330", met when the session's low (or high) crosses it, checked every hour
+ *  while the market is open; otherwise "收盘 < 344", met by the daily close, checked after the close. */
+export type Condition = { kind: "close"; symbol: string; op: Op; value: number; intraday?: true } | { kind: "date"; op: ">=" | ">"; value: string };
 
 export interface Trigger {
   text: string; // the line as written, without the comment
@@ -52,8 +54,9 @@ const OPS: Record<string, Op> = { ">": ">", ">=": ">=", "≥": ">=", "<": "<", "
 
 function parseCondition(s: string, symbol: string): Condition | undefined {
   const t = s.trim();
-  let m = t.match(/^(?:([A-Za-z][A-Za-z0-9.^-]*)\s*)?收盘(?:价)?\s*(>=|<=|≥|≤|>|<|＞|＜)\s*\$?([\d,]+(?:\.\d+)?)$/);
-  if (m) return { kind: "close", symbol: (m[1] ?? symbol).toUpperCase(), op: OPS[m[2]], value: Number(m[3].replace(/,/g, "")) };
+  let m = t.match(/^(?:([A-Za-z][A-Za-z0-9.^-]*)\s*)?(收盘(?:价)?|盘中)\s*(>=|<=|≥|≤|>|<|＞|＜)\s*\$?([\d,]+(?:\.\d+)?)$/);
+  if (m)
+    return { kind: "close", symbol: (m[1] ?? symbol).toUpperCase(), op: OPS[m[3]], value: Number(m[4].replace(/,/g, "")), ...(m[2] === "盘中" ? { intraday: true as const } : {}) };
   m = t.match(/^日期\s*(>=|≥|>|＞)\s*(\d{4}-\d{2}-\d{2})$/);
   if (m) return { kind: "date", op: OPS[m[1]] === ">" ? ">" : ">=", value: m[2] };
   return undefined;
@@ -107,7 +110,7 @@ export function clampDates(triggers: Trigger[], earliest: string): Trigger[] {
 const describeOp: Record<Op, string> = { ">": "高于", ">=": "不低于", "<": "低于", "<=": "不高于" };
 
 export function describe(c: Condition): string {
-  return c.kind === "close" ? `${c.symbol} 收盘${describeOp[c.op]} ${c.value}` : `${c.op === ">" ? "晚于" : "到了"} ${c.value}`;
+  return c.kind === "close" ? `${c.symbol} ${c.intraday ? "盘中" : "收盘"}${describeOp[c.op]} ${c.value}` : `${c.op === ">" ? "晚于" : "到了"} ${c.value}`;
 }
 
 // ============================================================================

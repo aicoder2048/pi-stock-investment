@@ -72,6 +72,11 @@ dashboard:
 menubar cmd="install":
     @bun scripts/menubar.ts {{cmd}}
 
+# Hourly in market hours (launchd): price lines crossed → alert; a "盘中" line or a 2%+ cross → urgent review
+[doc('盘中检查（越线提醒，明显越线紧急开会）；--dry-run 只看不做，--force 非交易时段也查')]
+intraday *args:
+    @bun scripts/intraday.ts {{args}}
+
 # No model: open journal items, distance to each price line, macro events → reports/briefs/<date>.md
 [group('2 自主运行')]
 [doc('生成今日简报（不用大模型），存到 reports/briefs/')]

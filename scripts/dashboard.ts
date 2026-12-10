@@ -15,11 +15,12 @@ import { join, relative } from "node:path";
 import { scoreAll, summarize, writeScorecard } from "./scorecard";
 import { decisionChange, describe, loadJournal, type Condition, type Entry } from "../extensions/journal";
 import { dataDir, parseCsv, ROOT } from "../extensions/market-data";
-import { fromEastern, JOBS, label, logDir, type Job } from "./schedule";
+import { fromEastern, JOBS, label, logDir, runTimes, type Job } from "./schedule";
 import { loadCalendar, type CalEvent } from "./calendar";
 import { renderHtml } from "./dashboard-page";
 export { renderHtml };
 import { eastern } from "./watch";
+import { INTRADAY_TAG } from "./review";
 
 // ============================================================================
 // Status model
@@ -52,7 +53,9 @@ export interface WatchEvent {
   id?: number;
   symbol?: string;
   detail?: string;
-  hit?: { date: string; trigger: string; label?: string; closes?: Record<string, number> };
+  hit?: { date: string; trigger: string; label?: string; closes?: Record<string, number>; detail?: string };
+  trigger?: string; // intraday-alert
+  detail?: string; // intraday-alert
   open?: number;
   hits?: number[];
 }
@@ -60,7 +63,8 @@ export interface WatchEvent {
 /** One thing the system did on its own (or that the user asked for), for the duty log. */
 export interface Activity {
   at: string;
-  kind: "check" | "trigger" | "decision" | "brief" | "failed" | "deferred";
+  kind: "check" | "trigger" | "decision" | "brief" | "failed" | "deferred" | "alert";
+  intraday?: boolean; // from the hourly check in market hours
   auto: boolean; // done by the system, not asked for in a chat
   title: string;
   detail?: string;
@@ -168,7 +172,7 @@ export function assess(s: Pick<Status, "jobs" | "events" | "lastCheck">, now = n
   // weekdays only: more than 4 calendar days without a check means the job is not running
   if (s.jobs.some((j) => j.name === "after-close" && j.installed) && (!s.lastCheck || now.getTime() - Date.parse(s.lastCheck) > 4 * DAY))
     problems.push(`收盘后检查超过 4 天没有运行${s.lastCheck ? `（上次 ${s.lastCheck.slice(0, 10)}）` : ""}：Mac 是否一直关机？`);
-  const triggered = recent.filter((e) => e.event === "review").length;
+  const triggered = recent.filter((e) => e.event === "review" || e.event === "intraday-review").length;
   return { level: problems.length ? "error" : triggered ? "attention" : "ok", problems, triggered };
 }
 
@@ -202,8 +206,8 @@ export function readEvents(text: string): WatchEvent[] {
     .flatMap((l) => {
       try {
         const r = JSON.parse(l);
-        const detail = r.hit ? `${r.hit.date} ${r.hit.trigger}` : r.event === "check" ? `${r.open} 条等待，${r.hits?.length ? `触发 ${r.hits.map((i: number) => `#${i}`).join("、")}` : "没有触发"}` : undefined;
-        return [{ at: r.at, event: r.event, id: r.id, symbol: r.symbol, detail, hit: r.hit, open: r.open, hits: r.hits }];
+        const detail = r.detail ?? (r.hit ? `${r.hit.date} ${r.hit.trigger}` : r.event === "check" ? `${r.open} 条等待，${r.hits?.length ? `触发 ${r.hits.map((i: number) => `#${i}`).join("、")}` : "没有触发"}` : undefined);
+        return [{ at: r.at, event: r.event, id: r.id, symbol: r.symbol, detail, trigger: r.trigger, hit: r.hit, open: r.open, hits: r.hits }];
       } catch {
         return [];
       }
@@ -225,7 +229,11 @@ export function buildActivity(journal: Entry[], events: WatchEvent[], briefs: { 
     else if (e.event === "review") {
       const px = e.hit?.closes ? Object.entries(e.hit.closes).map(([k, v]) => `${k} 收盘 ${v}`).join("，") : "";
       out.push({ at: e.at, kind: "trigger", auto: true, title: `发现 ${e.hit?.trigger ?? e.symbol}，自己召集投委会`, detail: [px && `${e.hit?.date} ${px}`, e.hit?.label && `决议 #${e.id} 的复查条件：${e.hit.label}`].filter(Boolean).join("；") });
-    } else if (e.event === "review-failed") out.push({ at: e.at, kind: "failed", auto: true, title: `#${e.id} ${e.symbol} 的复查没有开完`, detail: "台账已退回等待，下次收盘后检查会再试" });
+    } else if (e.event === "intraday-alert")
+      out.push({ at: e.at, kind: "alert", auto: true, intraday: true, title: `盘中提醒 #${e.id} ${e.symbol}`, detail: e.detail ?? e.trigger });
+    else if (e.event === "intraday-review")
+      out.push({ at: e.at, kind: "trigger", auto: true, intraday: true, title: `盘中越线：${e.hit?.trigger ?? e.symbol}，紧急召集投委会`, detail: [e.hit?.detail, e.hit?.label && `决议 #${e.id} 的复查条件：${e.hit.label}`].filter(Boolean).join("；") });
+    else if (e.event === "review-failed") out.push({ at: e.at, kind: "failed", auto: true, title: `#${e.id} ${e.symbol} 的复查没有开完`, detail: "台账已退回等待，下次收盘后检查会再试" });
     else if (e.event === "deferred") out.push({ at: e.at, kind: "deferred", auto: true, title: `#${e.id} ${e.symbol} 触发了，但今天开会次数到上限`, detail: "顺延到下一个交易日" });
   }
   for (const d of journal) {
@@ -239,7 +247,8 @@ export function buildActivity(journal: Entry[], events: WatchEvent[], briefs: { 
       auto,
       chain: !!trig,
       title: `投委会给出决议 #${d.id} ${d.symbol}：${d.recommendation ?? "—"}`,
-      detail: [trig ? `开会用了 ${minutes(trig.at, d.created)}` : auto ? "无人值守复查" : "你在对话里问的", model && `模型 ${model}`, d.triggers.length ? `留下 ${d.triggers.length} 个复查条件，接着盯` : "没有留下复查条件"].filter(Boolean).join(" · "),
+      intraday: d.question.includes(INTRADAY_TAG) || undefined,
+      detail: [trig ? `开会用了 ${minutes(trig.at, d.created)}` : auto ? (d.question.includes(INTRADAY_TAG) ? "盘中紧急复查" : "无人值守复查") : "你在对话里问的", model && `模型 ${model}`, d.triggers.length ? `留下 ${d.triggers.length} 个复查条件，接着盯` : "没有留下复查条件"].filter(Boolean).join(" · "),
       report: d.report,
     });
   }
@@ -258,13 +267,19 @@ export function collect(now = new Date()): Status {
   const today = now.toLocaleDateString("en-CA"); // local date: "days left" as the user reads it
   const jobs: JobState[] = JOBS.map((j) => {
     const local = fromEastern(j.et.hour, j.et.minute, tz, now);
-    const days = [1, 2, 3, 4, 5].map((d) => (d + local.dayShift + 7) % 7);
     const st = launchd(j);
+    // the soonest of the job's daily runs (the intraday check runs hourly)
+    const next = runTimes(j)
+      .map((t) => {
+        const l = fromEastern(t.hour, t.minute, tz, now);
+        return nextRun(l.hour, l.minute, [1, 2, 3, 4, 5].map((d) => (d + l.dayShift + 7) % 7), now);
+      })
+      .sort((a, b) => a.getTime() - b.getTime())[0];
     return {
       name: j.name,
       what: j.what,
       ...st,
-      next: st.installed ? nextRun(local.hour, local.minute, days, now) : undefined,
+      next: st.installed ? next : undefined,
       local: `${String(local.hour).padStart(2, "0")}:${String(local.minute).padStart(2, "0")}`,
     };
   });
@@ -350,8 +365,8 @@ const until = (d: Date | undefined, now: number) => {
   return m < 60 ? `${m} 分钟后` : m < 1440 ? `${Math.round(m / 60)} 小时后` : `${Math.round(m / 1440)} 天后`;
 };
 const signed = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}%`;
-const EVENT_NAME: Record<string, string> = { check: "收盘后检查", review: "触发，召集投委会", "review-failed": "复查没有完成", deferred: "超过每天上限，顺延" };
-const JOB_NAME: Record<string, string> = { "after-close": "收盘后检查", brief: "开盘前简报" };
+const EVENT_NAME: Record<string, string> = { check: "收盘后检查", review: "触发，召集投委会", "review-failed": "复查没有完成", deferred: "超过每天上限，顺延", "intraday-alert": "盘中提醒", "intraday-review": "盘中越线，紧急召集投委会", "intraday-check": "盘中检查" };
+const JOB_NAME: Record<string, string> = { "after-close": "收盘后检查", brief: "开盘前简报", intraday: "盘中检查" };
 
 /** Shared distance scale for every card: ±SCALE % from the latest close, zero in the middle. */
 export const SCALE = 15;
@@ -423,7 +438,7 @@ export function agenda(s: Status, days = 8, limit = 8, withPast = false): Agenda
 
 export interface Episode {
   at: string; // when it ended
-  kind: "after-close" | "brief" | "review";
+  kind: "after-close" | "brief" | "review" | "intraday";
   title: string;
   outcome: string;
   hot: boolean; // something triggered or a decision came out
@@ -439,16 +454,29 @@ export function episodes(activity: Activity[]): Episode[] {
   for (const c of asc.filter((a) => a.kind === "check")) {
     const end = Date.parse(c.at);
     const start = Math.max(prev, end - 2 * 3600_000);
-    const inside = asc.filter((a) => a !== c && ["trigger", "failed", "deferred"].includes(a.kind) && Date.parse(a.at) > start && Date.parse(a.at) <= end);
-    const decisions = asc.filter((a) => a.kind === "decision" && a.chain && Date.parse(a.at) > start && Date.parse(a.at) <= end);
+    const inside = asc.filter((a) => a !== c && !a.intraday && ["trigger", "failed", "deferred"].includes(a.kind) && Date.parse(a.at) > start && Date.parse(a.at) <= end);
+    const decisions = asc.filter((a) => a.kind === "decision" && a.chain && !a.intraday && Date.parse(a.at) > start && Date.parse(a.at) <= end);
     const steps = [{ ...c, title: c.title.replace(/^收盘后检查：/, "") }, ...[...inside, ...decisions].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))];
     [c, ...inside, ...decisions].forEach((a) => used.add(a));
     const t = inside.filter((a) => a.kind === "trigger").length;
     out.push({ at: c.at, kind: "after-close", title: "收盘后值守", outcome: t ? `触发 ${t} 次 · 出了 ${decisions.length} 份决议` : "没有触发", hot: t > 0, steps });
     prev = end;
   }
+  // an urgent review in market hours: the trigger and the decision it produced
+  for (const t of asc.filter((a) => a.kind === "trigger" && a.intraday)) {
+    const d = asc.find((a) => a.kind === "decision" && a.intraday && !used.has(a) && Date.parse(a.at) >= Date.parse(t.at) && Date.parse(a.at) - Date.parse(t.at) < 3600_000);
+    [t, d].forEach((a) => a && used.add(a));
+    out.push({ at: d?.at ?? t.at, kind: "intraday", title: "盘中紧急复查", outcome: d ? d.title.replace(/^投委会给出决议 /, "") : "会还没开完", hot: true, steps: d ? [t, d] : [t] });
+  }
   for (const a of asc) {
     if (used.has(a)) continue;
+    if (a.kind === "alert") {
+      // the alerts of one hourly check (written within a minute) are one episode
+      const run = asc.filter((b) => b.kind === "alert" && !used.has(b) && Math.abs(Date.parse(b.at) - Date.parse(a.at)) < 60_000);
+      run.forEach((b) => used.add(b));
+      out.push({ at: a.at, kind: "intraday", title: "盘中提醒", outcome: `${run.length} 条线被越过：${run.map((b) => b.title.replace(/^盘中提醒 #\d+ /, "")).join("、")}`, hot: false, steps: run });
+      continue;
+    }
     if (a.kind === "brief") out.push({ at: a.at, kind: "brief", title: "开盘前简报", outcome: a.detail?.split("，")[0] ?? "", hot: false, steps: [a] });
     else if (a.kind === "decision") out.push({ at: a.at, kind: "review", title: a.auto ? "无人值守复查" : "你发起的复查", outcome: a.title.replace(/^投委会给出决议 /, ""), hot: true, steps: [a] });
     else out.push({ at: a.at, kind: "after-close", title: "收盘后值守", outcome: a.title, hot: a.kind === "trigger", steps: [a] });

@@ -230,6 +230,7 @@ just brief                # 现在生成一份今日简报
 
 | 时间（美东） | 做什么 | 用大模型吗 |
 |---|---|---|
+| 10:30–15:30 每小时 | 盘中检查（`just intraday`）：价格线盘中被越过 → 提醒；"盘中"硬线被碰到或越过收盘线 2% 以上 → 简化版投委会紧急复查，报告存 `reports/intraday/` | 只在紧急复查时（Codex） |
 | 16:45 | 更新日线 → 补期权成交量 → `just watch` 检查台账，触发了才跑 `just review`（带上次的计划和触发原因）→ 收盘复盘：今天公布的宏观事件的实际数值和收盘涨跌（`reports/briefs/<日期>-close.html`） | 只在触发时（Codex） |
 | 08:45 | 今日简报：已公布宏观事件的结果（FRED 实际值对比上一期、当天涨跌）、等待复查的事项、价格离每条线多远、未来 3 天宏观事件；存 `reports/briefs/` 的 `.md` 和 `.html`，看板里可直接点开，只弹通知 | 不用 |
 
@@ -273,7 +274,7 @@ just brief                # 现在生成一份今日简报
 | `.env` | API key | 否 |
 | `data/` | 日线数据库（10 年、只存已收盘 K 线，缺的自动补）；`just data` / `just data all` / `just data AMD TSLA` 手动更新 | 否 |
 | `data/iv/`、`data/options-volume/` | 隐含波动率和期权成交量历史（用 Massive 时才有；`just options-volume` 补齐） | 否 |
-| `reports/` | 决议 PDF、每日简报、看板 `dashboard.html` | 否 |
+| `reports/` | 决议 PDF（盘中紧急复查的在 `reports/intraday/`）、每日简报、看板 `dashboard.html` | 否 |
 | `journal/` | 决议台账和检查记录 | 否 |
 | `committee-logs/`、`logs/` | 专家运行记录和定时任务日志，可定期清理 | 否 |
 

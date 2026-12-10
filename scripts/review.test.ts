@@ -41,3 +41,12 @@ test("events: the final answer and the experts convened", () => {
   expect(r.experts).toEqual(["technical", "news", "risk"]);
   expect(r.answer).toContain("建议：观望");
 });
+
+test("--intraday: a smaller committee and the tag the dashboard reads", async () => {
+  const { parseArgs, buildPrompt, INTRADAY_TAG } = await import("./review");
+  expect(parseArgs(["SPY", "--intraday", "--context", "x"], {}).intraday).toBe(true);
+  const p = buildPrompt("SPY", undefined, "x", true);
+  expect(p.startsWith(`【无人值守复查】${INTRADAY_TAG}`)).toBe(true);
+  expect(p).toContain("只召集风险经理、技术分析师和新闻分析师");
+  expect(buildPrompt("SPY", undefined, "x")).not.toContain(INTRADAY_TAG);
+});

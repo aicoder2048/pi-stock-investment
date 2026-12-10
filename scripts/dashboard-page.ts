@@ -69,7 +69,7 @@ function reviewMoment(s: Status, daysLeft: number, now: Date): Date {
 function allEvents(s: Status, now: Date): Ev[] {
   const out: Ev[] = [];
   for (const j of s.jobs)
-    if (j.installed && j.next) out.push({ at: new Date(j.next), label: j.name === "brief" ? "简报" : j.name === "after-close" ? "值守" : j.name, tone: "run", kind: "job", timed: true });
+    if (j.installed && j.next) out.push({ at: new Date(j.next), label: j.name === "brief" ? "简报" : j.name === "after-close" ? "值守" : j.name === "intraday" ? "盘中" : j.name, tone: "run", kind: "job", timed: true });
   for (const e of s.open) {
     const nd = summary(e).nextDate;
     if (nd?.daysLeft !== undefined) out.push({ at: reviewMoment(s, nd.daysLeft, now), label: `${e.symbol} 复查`, tone: "warn", symbol: e.symbol, kind: "review", timed: true });
@@ -109,6 +109,8 @@ function history(s: Status, now: Date): Hist[] {
     if (t <= from || t > to) continue;
     if (a.kind === "brief") out.push({ at: new Date(t), label: "开盘前简报", sub: "宏观结果、离触发线多远、未来 3 天", href: a.report, tone: "run", kind: "run" });
     else if (a.kind === "check") out.push({ at: new Date(t), label: "收盘后值守", sub: a.detail ?? "", href: a.report, tone: "run", kind: "run" });
+    else if (a.kind === "alert") out.push({ at: new Date(t), label: `盘中提醒 ${a.title.replace(/^盘中提醒 /, "")}`, sub: `${a.detail ?? ""}。收盘后按收盘价再判断`, tone: "warn", kind: "run" });
+    else if (a.kind === "trigger" && a.intraday) out.push({ at: new Date(t), label: "盘中紧急复查", sub: a.detail ?? a.title, tone: "warn", kind: "run" });
     else if (a.kind === "decision" && a.auto) out.push({ at: new Date(t), label: a.title.replace(/^投委会给出决议 /, "决议 "), sub: a.detail ?? "", href: a.report, tone: "warn", kind: "decision" });
   }
   return out.sort((a, b) => a.at.getTime() - b.at.getTime());
@@ -117,8 +119,15 @@ function history(s: Status, now: Date): Hist[] {
 /** What a future dot means, and where to read more. */
 function futureItem(s: Status, e: Ev, now: Date): PopItem {
   const when = `${dayWord(e.at, now)} ${hm(e.at)}`;
-  if (e.kind === "job")
-    return { when, title: e.label === "简报" ? "开盘前简报" : "收盘后值守", tone: "run", sub: e.label === "简报" ? "写今日简报：已公布宏观事件的结果、离触发线多远" : "检查台账，触发了才开会；写收盘复盘（今天事件的数值和收盘涨跌）" };
+  if (e.kind === "job") {
+    const JOB: Record<string, [string, string]> = {
+      简报: ["开盘前简报", "写今日简报：已公布宏观事件的结果、离触发线多远"],
+      值守: ["收盘后值守", "检查台账，触发了才开会；写收盘复盘（今天事件的数值和收盘涨跌）"],
+      盘中: ["盘中检查", "看价格线：越线发提醒；越过 2% 或碰到“盘中”线就紧急开会（每小时一次）"],
+    };
+    const [title, sub] = JOB[e.label] ?? [e.label, ""];
+    return { when, title, tone: "run", sub };
+  }
   if (e.kind === "review") {
     const entry = s.open.find((x) => x.symbol === e.symbol);
     return { when, title: e.label, tone: "warn", sub: entry ? `#${entry.id} ${entry.recommendation ?? ""} 到复查日，值守会召集投委会` : "到复查日，值守会召集投委会", href: entry?.report ? fileUrl(entry.report) : undefined };
@@ -267,7 +276,7 @@ export function renderHtml(s: Status): string {
   const evs = allEvents(s, now);
   const runs = evs.filter((e) => e.kind === "job").sort((a, b) => a.at.getTime() - b.at.getTime());
   const nextRun = runs[0];
-  const RUN_VERB: Record<string, string> = { 简报: "写开盘前简报", 值守: "收盘后值守" };
+  const RUN_VERB: Record<string, string> = { 简报: "写开盘前简报", 值守: "收盘后值守", 盘中: "盘中检查" };
   const runsJson = esc(JSON.stringify(runs.map((r) => ({ t: r.at.toISOString(), w: `${RUN_VERB[r.label] ?? r.label}` }))));
 
   // ---- stocks

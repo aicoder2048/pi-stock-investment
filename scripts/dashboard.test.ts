@@ -165,3 +165,21 @@ test("released events from the briefs' sidecars: the recap's numbers win, 'not y
   ]);
   expect(r[1].at).toBe("2026-12-10T13:30:00.000Z"); // 8:30 ET
 });
+
+test("intraday: alerts and urgent reviews are their own episodes, not part of the after-close run", async () => {
+  const { buildActivity, episodes } = await import("./dashboard");
+  const a = buildActivity(
+    [{ id: 12, created: "2026-12-10T19:40:00Z", symbol: "SPY", recommendation: "减仓", question: "【无人值守复查】【盘中紧急复查】SPY", triggers: [], unparsed: [], expires: "2027-01-09", status: "open", report: "reports/intraday/x.pdf" } as any],
+    [
+      { at: "2026-12-10T18:30:00Z", event: "intraday-alert", id: 8, symbol: "META", detail: "META 盘中最高 673.42 突破 669.3" },
+      { at: "2026-12-10T19:30:00Z", event: "intraday-review", id: 3, symbol: "SPY", hit: { date: "2026-12-10", trigger: "SPY 收盘低于 714.55", detail: "现价 700" } },
+      { at: "2026-12-10T21:45:00Z", event: "check", open: 4, hits: [] },
+    ],
+    [],
+  );
+  const eps = episodes(a);
+  expect(eps.map((e) => [e.kind, e.title])).toEqual([["after-close", "收盘后值守"], ["intraday", "盘中紧急复查"], ["intraday", "盘中提醒"]]);
+  expect(eps[1].outcome).toBe("#12 SPY：减仓");
+  expect(eps[1].steps.find((s) => s.report)?.report).toBe("reports/intraday/x.pdf");
+  expect(eps[0].steps).toHaveLength(1);
+});

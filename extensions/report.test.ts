@@ -77,3 +77,8 @@ test("renders a real PDF with uv + reportlab", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 120_000);
+
+test("intraday reports are named 盘中", async () => {
+  const { reportName } = await import("./report");
+  expect(reportName("TSLA 怎么办", "## 投委会决议\n建议：减仓一半", new Date(2026, 11, 10, 12, 30, 5), true)).toBe("121026-盘中-TSLA-减仓一半-123005.pdf");
+});

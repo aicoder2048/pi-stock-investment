@@ -6,6 +6,8 @@
  *   just review ollama NVDA                another model alias (ollama | deepseek | openai)
  *   just review NVDA -q "财报前要不要减仓？"  your own question
  *   just review NVDA --context "收盘站上 701.45（上次决议的复查条件）"
+ *   just review NVDA --intraday --context "…"   urgent review in market hours (scripts/intraday.ts):
+ *                                               a smaller committee, the report in reports/intraday/
  *
  * Each run: the PM convenes the experts as usual (no questions back: nobody is there to
  * answer), the PDF lands in reports/ (report.ts), the decision is printed, spoken
@@ -41,6 +43,7 @@ export interface ReviewArgs {
   question?: string;
   context?: string;
   quietIfSame?: boolean;
+  intraday?: boolean;
 }
 
 export function parseArgs(argv: string[], env = process.env): ReviewArgs {
@@ -52,24 +55,34 @@ export function parseArgs(argv: string[], env = process.env): ReviewArgs {
   let question: string | undefined;
   let context: string | undefined;
   let quietIfSame = false;
+  let intraday = false;
   while (a.length) {
     const x = a.shift()!;
     if (x === "-q" || x === "--question") question = a.shift();
     else if (x === "--context") context = a.shift();
     else if (x === "--quiet-if-same") quietIfSame = true;
+    else if (x === "--intraday") intraday = true;
     else if (x.startsWith("-")) throw new Error(`不认识的选项：${x}`);
     else symbols.push(...x.split(/[\s,，]+/).filter(Boolean).map((s) => s.toUpperCase()));
   }
   if (!symbols.length) throw new Error('用法：just review [ollama|deepseek|openai] 代码… [-q "问题"] [--context "背景"]');
-  return { model, symbols, question, context, ...(quietIfSame ? { quietIfSame } : {}) };
+  return { model, symbols, question, context, ...(quietIfSame ? { quietIfSame } : {}), ...(intraday ? { intraday } : {}) };
 }
 
-export function buildPrompt(symbol: string, question?: string, context?: string): string {
+export const INTRADAY_TAG = "【盘中紧急复查】";
+
+export function buildPrompt(symbol: string, question?: string, context?: string, intraday = false): string {
   return [
-    `【无人值守复查】${question ?? `${symbol} 现在应该怎么做？新开仓、持有、减仓还是观望？给出执行计划，或者什么条件下再复查。`}`,
+    `【无人值守复查】${intraday ? INTRADAY_TAG : ""}${question ?? `${symbol} 现在应该怎么做？新开仓、持有、减仓还是观望？给出执行计划，或者什么条件下再复查。`}`,
     `代码：${symbol}`,
     ...(context ? [`背景：${context}`] : []),
     `代码 ${symbol} 是用户自己给的，专家工具查到的公司就是它，不要质疑或要求核实证券身份。没有 portfolio.json 就是空仓。`,
+    ...(intraday
+      ? [
+          "这是盘中紧急复查：现在美股还在交易，价格已经越过上次决议的线。时间要紧，只召集风险经理、技术分析师和新闻分析师（查今天为什么动），其余专家这次不召集。",
+          "专家工具里的日线只到昨天收盘，今天的价格以背景里的盘中报价为准（可能延迟约 15 分钟），不要把它当成收盘价。建议要能在今天收盘前执行，或者明确写“等收盘确认”。复查条件照常写，收盘后的检查会接着判断。",
+        ]
+      : []),
     "这是自动运行，没有人能回答你的问题：不要反问。缺少的信息（账户规模、持仓、期限）按合理默认处理——风险经理会读 portfolio.json，没有的话按 10 万美元空仓、单笔风险 1%、持有几周——并在答复里写明假设。按正常流程开会，最后必须给出“## 投委会决议”。",
   ].join("\n");
 }
@@ -104,9 +117,11 @@ export function readEvents(stdout: string): Omit<RunResult, "report"> {
 // ============================================================================
 
 function runCommittee(args: ReviewArgs, symbol: string): Promise<RunResult & { code: number; stderr: string }> {
-  const piArgs = ["pi-pm", args.model, "--no-session", "--mode", "json", "-p", buildPrompt(symbol, args.question, args.context)];
+  const piArgs = ["pi-pm", args.model, "--no-session", "--mode", "json", "-p", buildPrompt(symbol, args.question, args.context, args.intraday)];
   return new Promise((done) => {
-    const p = spawn("just", piArgs, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+    // COMMITTEE_SESSION=intraday: report.ts files the PDF under reports/intraday/
+    const env = args.intraday ? { ...process.env, COMMITTEE_SESSION: "intraday" } : process.env;
+    const p = spawn("just", piArgs, { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     p.stdout.on("data", (d) => (out += d));
@@ -169,7 +184,7 @@ if (import.meta.main) {
       console.log("—— 建议没有变，不发通知、不播报（已记入台账）");
       continue;
     }
-    notify(change?.changed ? `投委会 ${symbol}：建议变了` : `投委会 ${symbol}`, change?.text ?? rec ?? (r.answer.includes("投委会决议") ? "已出决议，见报告" : "已答复，没有决议"));
+    notify(`投委会${args.intraday ? "（盘中）" : ""} ${symbol}${change?.changed ? "：建议变了" : ""}`, change?.text ?? rec ?? (r.answer.includes("投委会决议") ? "已出决议，见报告" : "已答复，没有决议"));
     speak(speechText(r.answer));
   }
   process.exit(failed ? 1 : 0);

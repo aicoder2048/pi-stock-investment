@@ -222,6 +222,47 @@ export async function fetchYahoo(symbol: string, startMs: number, now = Date.now
   return { rows, meta: { name: r.meta?.longName ?? r.meta?.shortName, tz, currency: r.meta?.currency } };
 }
 
+export interface Quote {
+  symbol: string;
+  price: number; // latest regular-session price
+  time: string; // ISO time of that price
+  high: number; // session high so far
+  low: number; // session low so far
+  prevClose: number;
+}
+
+/** The regular session so far (5-minute bars) and the latest price. Yahoo; free quotes can lag up to ~15 minutes. */
+export function parseIntraday(json: any, symbol: string): Quote {
+  const r = json?.chart?.result?.[0];
+  if (!r) throw new Error(`Yahoo 没有 ${symbol} 的盘中数据`);
+  const m = r.meta ?? {};
+  const q = r.indicators?.quote?.[0] ?? {};
+  const start = m.currentTradingPeriod?.regular?.start ?? 0;
+  const highs: number[] = [], lows: number[] = [];
+  (r.timestamp ?? []).forEach((t: number, i: number) => {
+    if (t < start) return; // pre-market
+    if (Number.isFinite(q.high?.[i])) highs.push(q.high[i]);
+    if (Number.isFinite(q.low?.[i])) lows.push(q.low[i]);
+  });
+  const price = Number(m.regularMarketPrice);
+  if (!Number.isFinite(price)) throw new Error(`Yahoo 没有 ${symbol} 的现价`);
+  return {
+    symbol,
+    price,
+    time: new Date(Number(m.regularMarketTime ?? 0) * 1000).toISOString(),
+    high: Math.max(price, ...highs, Number(m.regularMarketDayHigh) || -Infinity),
+    low: Math.min(price, ...lows, Number(m.regularMarketDayLow) || Infinity),
+    prevClose: Number(m.chartPreviousClose ?? m.previousClose),
+  };
+}
+
+export async function fetchIntraday(raw: string, signal?: AbortSignal): Promise<Quote> {
+  const k = dataKey(raw);
+  if (k.source !== "yahoo") throw new Error(`${raw}：盘中检查只支持美股`);
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(k.symbol)}?interval=5m&range=1d&includePrePost=false`;
+  return parseIntraday(await getJson(url, signal), k.key);
+}
+
 // ============================================================================
 // Store
 // ============================================================================
