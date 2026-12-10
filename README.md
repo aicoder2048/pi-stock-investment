@@ -145,18 +145,21 @@ just review ollama NVDA                        # 换模型（ollama / deepseek /
 对话模式下，投委会只在你提问时工作。自主运行让它**自己决定什么时候需要再看一次**：每份决议都带着"什么情况下要重新评估"，系统每天收盘后自己检查，条件满足就自己重开投委会，新决议再定下一轮条件。你不用发起，也不用盯盘。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400, "nodeSpacing": 40, "rankSpacing": 50}}}%%
 flowchart LR
-    D["投委会决议<br/>（PM + 专家）"] --> J["复查条件记进台账<br/>（PM 自己写）"]
-    J --> W["每天收盘后程序检查<br/>（不用大模型）"]
-    W --> C{条件满足？}
+    D["投委会决议<br/>PM + 专家"] --> J["复查条件记进台账<br/>PM 自己写"]
+    J --> W["每天收盘后程序检查<br/>不用大模型"]
+    W --> C{"条件满足？"}
     C -- 否 --> Z["安静，明天再查"]
     Z --> W
     C -- 是 --> R["自动重开投委会<br/>带上次的计划和触发原因"]
     R -- "新决议 + PDF + 通知 + 播报" --> D
-    classDef llm fill:#E6F0FA,stroke:#0B5CAB
-    classDef prog fill:#EEF1F4,stroke:#6E7781
+    classDef llm fill:#DCEBFA,stroke:#0B5CAB,stroke-width:2px,color:#0B2545
+    classDef prog fill:#EEF1F4,stroke:#6E7781,stroke-width:1px,color:#1F2328
+    classDef gate fill:#FDF3E1,stroke:#B7791F,stroke-width:1px,color:#1F2328
     class D,R llm
     class J,W,Z prog
+    class C gate
 ```
 
 蓝色环节用大模型，灰色环节是普通程序；大部分日子里只有灰色环节在跑。
