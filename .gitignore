@@ -21,3 +21,4 @@ ticker.json
 *.tmp
 __pycache__/
 *.pyc
+!.env.example

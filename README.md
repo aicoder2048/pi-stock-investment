@@ -21,7 +21,7 @@ just pi-pm             # 打开投委会（默认本地 Ollama 模型）
 
 进去后输入 `/guide` 随时看这份说明，`/doctor` 检查环境。
 
-`.env`（私密，不要分享，`just` 启动时自动读入）：
+`.env`（私密，不要分享，`just` 启动时自动读入；从模板开始：`cp .env.example .env`）：
 
 | 变量 | 必需吗 | 用途 |
 |---|---|---|
@@ -222,10 +222,11 @@ just brief                # 现在生成一份今日简报
 | `journal/` | 决议台账和检查记录 | 否 |
 | `committee-logs/`、`logs/` | 专家运行记录和定时任务日志，可定期清理 | 否 |
 
-换一台机器 clone 后：建 `.env`，跑 `just doctor`；数据会自动下载，期权成交量历史要再跑一次 `just options-volume`。
+换一台机器 clone 后：`cp .env.example .env` 填好 key，跑 `just doctor`；数据会自动下载，期权成交量历史要再跑一次 `just options-volume`。
 
 ## 其他
 
+- **使用指南（PDF）**：`docs/投资委员会使用指南.pdf`，12 页，适合从头读一遍；源文件 `docs/user-guide.md`，改完用 techdoc-pdf 重新生成。
 - **PDF 技能**：`skills/finance-report-pdf/` 能把 Markdown 做成专业 PDF：`just pdf openai -p "/skill:finance-report-pdf 把 notes.md 做成 PDF 放到 reports/"`。
 - **数据来源**：行情、财报、期权、做空、内部人来自 Yahoo Finance（可能延迟）；宏观来自 FRED 和美联储官网；每日卖空量来自 FINRA；恐惧贪婪指数来自 CNN 和 alternative.me；加密 K 线来自 Binance、资金费率来自 OKX；新闻来自 Google News 和 Yahoo RSS（只有标题和摘要）；期权历史来自 Massive（可选）。只用已收盘的 K 线。
 - **测试**：`just test`（离线测试 + 类型检查）；`TA_LIVE=1 just test`（加上在线测试）。
