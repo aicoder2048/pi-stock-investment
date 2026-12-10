@@ -212,7 +212,8 @@ if (import.meta.main) {
       log({ event: "review-failed", id: e.id, symbol: e.symbol });
     }
   }
-  log({ event: "intraday-check", open: open.length, alerts: alerts.map((h) => h.id), hits: reviews.map((r) => r.e.id) });
+  const seen = Object.fromEntries(Object.entries(quotes).map(([s, q]) => [s, { price: q.price, time: q.time, high: q.high, low: q.low, prevClose: q.prevClose }]));
+  log({ event: "intraday-check", open: open.length, alerts: alerts.map((h) => h.id), hits: reviews.map((r) => r.e.id), quotes: seen });
   try {
     (await import("./dashboard")).writeDashboard();
   } catch {

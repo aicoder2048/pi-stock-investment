@@ -58,7 +58,11 @@ export interface WatchEvent {
   detail?: string; // intraday-alert
   open?: number;
   hits?: number[];
+  quotes?: Record<string, LiveQuote>; // intraday-check: the prices it saw
 }
+
+/** A price the hourly check saw during the session (Yahoo, may lag ~15 min). */
+export interface LiveQuote { price: number; time: string; high: number; low: number; prevClose: number }
 
 /** One thing the system did on its own (or that the user asked for), for the duty log. */
 export interface Activity {
@@ -81,7 +85,7 @@ export interface Status {
   scorecard?: string; // one-line summary of reports/scorecard.html
   problems: string[];
   jobs: JobState[];
-  open: (Entry & { lines: LineState[]; lastClose?: { date: string; c: number } })[];
+  open: (Entry & { lines: LineState[]; lastClose?: { date: string; c: number }; live?: LiveQuote })[]; // live: today's intraday quote, until the close lands in the data
   recent: { trigger: Entry; result?: Entry; change?: { changed: boolean; text: string } }[]; // last 3 days: items the watcher triggered, the decision each produced and how it differs
   closed: Entry[];
   events: WatchEvent[];
@@ -207,7 +211,7 @@ export function readEvents(text: string): WatchEvent[] {
       try {
         const r = JSON.parse(l);
         const detail = r.detail ?? (r.hit ? `${r.hit.date} ${r.hit.trigger}` : r.event === "check" ? `${r.open} 条等待，${r.hits?.length ? `触发 ${r.hits.map((i: number) => `#${i}`).join("、")}` : "没有触发"}` : undefined);
-        return [{ at: r.at, event: r.event, id: r.id, symbol: r.symbol, detail, trigger: r.trigger, hit: r.hit, open: r.open, hits: r.hits }];
+        return [{ at: r.at, event: r.event, id: r.id, symbol: r.symbol, detail, trigger: r.trigger, hit: r.hit, open: r.open, hits: r.hits, quotes: r.quotes }];
       } catch {
         return [];
       }
@@ -221,7 +225,7 @@ const minutes = (a: string, b: string) => {
 };
 
 /** The duty log: checks, triggers, the decisions they produced, briefs. Newest first. */
-export function buildActivity(journal: Entry[], events: WatchEvent[], briefs: { at: string; items: number; report?: string }[], recap: (at: string) => string | undefined = () => undefined): Activity[] {
+export function buildActivity(journal: Entry[], events: WatchEvent[], briefs: { at: string; items: string[]; report?: string }[], recap: (at: string) => string | undefined = () => undefined): Activity[] {
   const out: Activity[] = [];
   for (const e of events) {
     if (e.event === "check")
@@ -252,7 +256,7 @@ export function buildActivity(journal: Entry[], events: WatchEvent[], briefs: { 
       report: d.report,
     });
   }
-  for (const b of briefs) out.push({ at: b.at, kind: "brief", auto: true, title: "写好开盘前简报", detail: `${b.items} 个宏观事件，台账里每条决议离触发还有多远`, report: b.report });
+  for (const b of briefs) out.push({ at: b.at, kind: "brief", auto: true, title: "写好开盘前简报", detail: b.items.length ? `列了 ${b.items.length} 个宏观事件：${b.items.join("、")}` : "没有宏观事件，只看台账", report: b.report });
   return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
 
@@ -298,6 +302,7 @@ export function collect(now = new Date()): Status {
   const logPath = join(ROOT, "journal", "watch-log.jsonl");
   const events = existsSync(logPath) ? readEvents(readFileSync(logPath, "utf8")) : [];
   const lastCheck = events.filter((e) => e.event === "check").at(-1)?.at;
+  attachLive(open, events, now);
 
   const briefDir = join(ROOT, "reports", "briefs");
   const briefs = existsSync(briefDir) ? readdirSync(briefDir).filter((f) => /^\d{4}-\d{2}-\d{2}\.md$/.test(f)).sort() : [];
@@ -321,7 +326,7 @@ export function collect(now = new Date()): Status {
   const briefInfo = briefs.map((f) => {
     const p = join(briefDir, f);
     const html = `reports/briefs/${f.replace(/\.md$/, ".html")}`;
-    return { at: statSync(p).mtime.toISOString(), items: readFileSync(p, "utf8").split("\n").filter((l) => /^\|\s*\d{4}-\d{2}-\d{2}/.test(l)).length, report: existsSync(join(ROOT, html)) ? html : undefined };
+    return { at: statSync(p).mtime.toISOString(), items: briefEvents(readFileSync(p, "utf8")), report: existsSync(join(ROOT, html)) ? html : undefined };
   });
   const recap = (at: string) => {
     const f = `reports/briefs/${eastern(at).date}-close.html`;
@@ -391,6 +396,22 @@ const daysText = (n: number) => (n <= 0 ? "今天" : n === 1 ? "明天" : `${n} 
 type Open = Status["open"][number];
 
 /** One decision summed up in a row: its nearest live price line and its next date review. */
+/** The macro events a brief's calendar table lists (its third column), in order. */
+export function briefEvents(md: string): string[] {
+  return md.split("\n").filter((l) => /^\|\s*\d{4}-\d{2}-\d{2}/.test(l)).map((l) => l.split("|")[3]?.trim().replace(/\*/g, "")).filter((x): x is string => !!x);
+}
+
+/** Today's latest intraday quotes onto the open entries, while the data still ends before today (the close replaces them). */
+export function attachLive(open: Open[], events: WatchEvent[], now: Date): void {
+  const today = eastern(now).date;
+  const check = events.filter((e) => e.event === "intraday-check" && e.quotes && eastern(new Date(e.at)).date === today).at(-1);
+  if (!check) return;
+  for (const e of open) {
+    const q = check.quotes![e.symbol];
+    if (q && (!e.lastClose || e.lastClose.date < today)) e.live = q;
+  }
+}
+
 export function summary(e: Open) {
   const live = e.lines.filter((l) => l.distancePct !== undefined && !l.holds && l.kind !== "date");
   const nearest = [...live].sort((a, b) => Math.abs(a.distancePct!) - Math.abs(b.distancePct!))[0];

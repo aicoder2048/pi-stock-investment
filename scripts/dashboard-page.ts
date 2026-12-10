@@ -286,7 +286,15 @@ export function renderHtml(s: Status): string {
     const c = corridor(e);
     const sm = summary(e);
     const next = evs.find((x) => x.symbol === e.symbol && (x.kind === "review" || x.kind === "earnings"));
-    return { e, c, sm, next, near: sm.nearest?.distancePct };
+    // in the session: distances from the latest intraday quote; a line already beyond the quote is "crossed" (distance 0)
+    const lv = e.live;
+    const from = (line: number | undefined, pct: number | undefined) => (lv && line !== undefined ? ((line - lv.price) / lv.price) * 100 : pct);
+    let lo = from(c.lo, c.below?.distancePct), hi = from(c.hi, c.above?.distancePct);
+    const crossed = lo !== undefined && lo >= 0 ? "lo" : hi !== undefined && hi <= 0 ? "hi" : undefined;
+    if (crossed === "lo") lo = 0;
+    if (crossed === "hi") hi = 0;
+    const near = lv ? [lo, hi].filter((x): x is number => x !== undefined).sort((a, b) => Math.abs(a) - Math.abs(b))[0] : sm.nearest?.distancePct;
+    return { e, c, sm, next, near, lo, hi, crossed };
   });
   rows.sort((a, b) => Math.abs(a.near ?? 99) - Math.abs(b.near ?? 99));
   const SCALE = 10;
@@ -295,10 +303,14 @@ export function renderHtml(s: Status): string {
   const endOfWin = nowMs + WINDOW;
   const stockRows = rows
     .map((r) => {
-      const { e, c, next } = r;
-      const lo = c.below?.distancePct, hi = c.above?.distancePct;
+      const { e, c, next, lo, hi, crossed } = r;
       const near = r.near !== undefined && Math.abs(r.near) < 3;
-      const nearSide = r.near === undefined ? "" : r.near < 0 ? "lo" : "hi";
+      const nearSide = crossed ?? (r.near === undefined ? "" : r.near < 0 ? "lo" : "hi");
+      const endTxt = (p: number) => (p === 0 && crossed ? "已越线" : pct(p));
+      const lv = e.live;
+      const pxHtml = lv
+        ? `<span class="dk-px">${esc(px(lv.price))}</span><span class="dk-pxw" title="${esc(`盘中检查取到的 Yahoo 报价，时间是成交时间，可能延迟约 15 分钟。上一交易日（${e.lastClose ? md(new Date(e.lastClose.date + "T12:00:00")) : "?"}）收盘 ${px(e.lastClose?.c)}（data/${e.symbol}.csv）`)}">盘中 ${esc(hm(new Date(lv.time)))} · 昨收 ${esc(px(e.lastClose?.c))}</span>`
+        : `<span class="dk-px">${esc(px(e.lastClose?.c))}</span>${e.lastClose ? `<span class="dk-pxw">${esc(md(new Date(e.lastClose.date + "T12:00:00")))} 收盘</span>` : ""}`;
       const mark = (p: number | undefined, side: "lo" | "hi") =>
         p === undefined ? "" : `<i class="dk-line ${side}${nearSide === side && near ? " hot" : ""}${Math.abs(p) > SCALE ? " clip" : ""}" style="left:${xOf(p).toFixed(1)}%"></i>`;
       const fill = r.near !== undefined ? `<i class="dk-fill${near ? " hot" : ""}" style="left:${Math.min(50, xOf(r.near)).toFixed(1)}%;width:${Math.abs(xOf(r.near) - 50).toFixed(1)}%"></i>` : "";
@@ -308,11 +320,11 @@ export function renderHtml(s: Status): string {
         : sm2(r.sm);
       const onDial = next && next.timed && next.at.getTime() < endOfWin;
       return `<div class="dk-stock${near ? " is-near" : ""}">
-        <div class="dk-sh"><b class="dk-sym">${esc(e.symbol)}</b><span class="dk-px">${esc(px(e.lastClose?.c))}</span>${
+        <div class="dk-sh"><b class="dk-sym">${esc(e.symbol)}</b>${pxHtml}${
           fresh ? `<a class="dk-new" target="_blank" rel="noopener" href="${esc(fileUrl(fresh.report))}">新决议 #${fresh.id} ↗</a>` : ""
-        }<span class="dk-gap${near ? " hot" : ""}">${r.near !== undefined ? `差 ${Math.abs(r.near).toFixed(1)}%` : "无价格线"}</span></div>
+        }<span class="dk-gap${near ? " hot" : ""}">${crossed ? "已越线" : r.near !== undefined ? `差 ${Math.abs(r.near).toFixed(1)}%` : "无价格线"}</span></div>
         <div class="dk-bar"><i class="dk-mid"></i>${fill}${mark(lo, "lo")}${mark(hi, "hi")}<i class="dk-cur"></i></div>
-        <div class="dk-ends"><span class="${nearSide === "lo" && near ? "hot" : ""}">${lo !== undefined ? `▼ ${esc(px(c.lo))} · ${pct(lo)}` : "下方无线"}</span><span class="${nearSide === "hi" && near ? "hot" : ""}">${hi !== undefined ? `▲ ${esc(px(c.hi))} · ${pct(hi)}` : "上方无线"}</span></div>
+        <div class="dk-ends"><span class="${nearSide === "lo" && near ? "hot" : ""}">${lo !== undefined ? `▼ ${esc(px(c.lo))} · ${endTxt(lo)}` : "下方无线"}</span><span class="${nearSide === "hi" && near ? "hot" : ""}">${hi !== undefined ? `▲ ${esc(px(c.hi))} · ${endTxt(hi)}` : "上方无线"}</span></div>
         <div class="dk-next${onDial ? " on" : ""}"><span class="dk-nd"></span>${esc(nextTxt)}${onDial ? `<span class="dk-tag">表盘上</span>` : ""}</div>
       </div>`;
     })
@@ -360,6 +372,11 @@ export function renderHtml(s: Status): string {
   const pill = level === "bad" ? (s.level === "error" ? "有故障" : "没有定时任务") : level === "idle" ? "待命" : level === "warn" ? `建议变了 ${fresh.length ? fresh.map((r) => `${r.result!.symbol} ${r.change!.text.replace(/^建议变了：/, "").replace(/；.*/, "")}`).join("、") : ""}`.trim() : "一切正常";
   /** Where a "离触发线 x%" comes from: the close (data/<SYM>.csv) and the line (decision #id's review conditions). */
   const cite = (r: (typeof rows)[number]): string => {
+    const lv = r.e.live;
+    if (lv && r.near !== undefined) {
+      const line = r.near < 0 || r.crossed === "lo" ? r.c.lo : r.c.hi;
+      return `依据：${esc(hm(new Date(lv.time)))} 盘中报价 ${esc(px(lv.price))}（Yahoo，可能延迟约 15 分钟）· 触发线 ${esc(px(line))} 来自 ${r.e.report ? `<a target="_blank" rel="noopener" href="${esc(fileUrl(r.e.report))}">#${r.e.id} 决议</a>` : `#${r.e.id} 决议`}`;
+    }
     const l = r.sm.nearest;
     const close = r.e.lastClose;
     if (!l || l.distancePct === undefined || !close) return "";
@@ -390,7 +407,12 @@ export function renderHtml(s: Status): string {
       return crossed.map((a) => {
         const when = `今天 ${hm(acAt)}`;
         const back = (a.detail ?? "").includes("已回到线内");
-        const short = (a.detail ?? "").replace(/盘中(?:最低|最高) [\d.]+ (跌破|突破) ([\d.]+)，现价 ([\d.]+)（[^）]*）/, "盘中$1 $2，现价 $3");
+        const sym = a.title.match(/#\d+ (\S+)/)?.[1];
+        const q = s.open.find((e) => e.symbol === sym)?.live;
+        // the alert's price is from its own check; a later check's quote is newer
+        const short = q
+          ? `${sym} 盘中${(a.detail ?? "").includes("跌破") ? "跌破" : "突破"} ${a.detail?.match(/(?:跌破|突破) ([\d.]+)/)?.[1]}，${hm(new Date(q.time))} 报价 ${px(q.price)}`
+          : (a.detail ?? "").replace(/盘中(?:最低|最高) [\d.]+ (跌破|突破) ([\d.]+)，现价 ([\d.]+)（[^）]*）/, `盘中$1 $2，${hm(new Date(a.at))} 报价 $3`);
         return { text: back ? `${short}，已回到线内；${when} 再看收盘。` : `${short}；${when} 收盘还在线外就开会。`, hot: when };
       });
     if (close.length && macro)
@@ -407,7 +429,9 @@ export function renderHtml(s: Status): string {
   // ---- ticker (from v4, trimmed)
   const tick: string[] = [];
   for (const r of rows) {
-    tick.push(`<span class="dk-ti"><b>${esc(r.e.symbol)}</b> ${esc(px(r.e.lastClose?.c))}${r.c.lo !== undefined ? ` <span class="dk-dn">▼${esc(px(r.c.lo))} ${pct(r.c.below!.distancePct!)}</span>` : ""}${r.c.hi !== undefined ? ` <span class="dk-up">▲${esc(px(r.c.hi))} ${pct(r.c.above!.distancePct!)}</span>` : ""}</span>`);
+    const lv = r.e.live;
+    const d = (p: number) => (p === 0 && r.crossed ? "已越线" : pct(p));
+    tick.push(`<span class="dk-ti"><b>${esc(r.e.symbol)}</b> ${esc(px(lv?.price ?? r.e.lastClose?.c))}${lv ? ` <span class="dk-mute">盘中 ${esc(hm(new Date(lv.time)))}</span>` : ""}${r.lo !== undefined ? ` <span class="dk-dn">▼${esc(px(r.c.lo))} ${d(r.lo)}</span>` : ""}${r.hi !== undefined ? ` <span class="dk-up">▲${esc(px(r.c.hi))} ${d(r.hi)}</span>` : ""}</span>`);
   }
   for (const m of evs.filter((e) => e.kind === "macro" || e.kind === "earnings").slice(0, 6))
     tick.push(`<span class="dk-ti"><span class="${m.tone === "warn" ? "dk-hot" : "dk-mute"}">◆</span> ${esc(m.label)}${m.estimate ? "（预估）" : ""} <span class="dk-mute">${esc(m.timed && m.at.getTime() - nowMs < 7 * DAY ? `${dayWord(m.at, now)} ${hm(m.at)}` : md(m.at))}</span></span>`);
@@ -486,6 +510,7 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .dk-sh{display:flex;align-items:baseline;gap:12px}
 .dk-sym{font-size:20px;font-weight:500;letter-spacing:.08em}
 .dk-px{color:var(--ink2);font-size:14px}
+.dk-pxw{color:var(--ink3);font-size:11px;margin-left:6px}
 .dk-new{font-size:12px;color:var(--warn);white-space:nowrap}
 .dk-gap{margin-left:auto;font-size:22px;font-weight:300;color:var(--ink);white-space:nowrap}
 .dk-gap.hot{color:var(--warn)}

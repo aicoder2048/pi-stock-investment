@@ -68,7 +68,7 @@ test("duty log: a trigger and the decision it produced are chained; chat questio
   const events = [{ at: "2026-12-10T01:33:59Z", event: "review", id: 2, symbol: "SPY", hit: { date: "2026-12-04", trigger: "SPY 收盘低于 730", closes: { SPY: 728.08 } } }];
   const auto = entry(3, "SPY", "收盘 > 735", { created: "2026-12-10T01:36:26Z", question: "【无人值守复查】SPY 现在应该怎么做？", model: "openai-codex/gpt-6.2-sol" });
   const asked = entry(4, "ANT", "收盘 > 121", { created: "2026-12-10T02:00:00Z", question: "ANT 能买吗" });
-  const log = buildActivity([auto, asked], events, [{ at: "2026-12-10T13:30:00Z", items: 2 }]);
+  const log = buildActivity([auto, asked], events, [{ at: "2026-12-10T13:30:00Z", items: ["CPI 通胀", "PPI"] }]);
   expect(log.map((a) => a.kind)).toEqual(["brief", "decision", "decision", "trigger"]);
   expect(log[2]).toMatchObject({ chain: true, auto: true });
   expect(log[2].detail).toContain("开会用了 2 分 27 秒");
@@ -182,4 +182,22 @@ test("intraday: alerts and urgent reviews are their own episodes, not part of th
   expect(eps[1].outcome).toBe("#12 SPY：减仓");
   expect(eps[1].steps.find((s) => s.report)?.report).toBe("reports/intraday/x.pdf");
   expect(eps[0].steps).toHaveLength(1);
+});
+
+test("intraday quotes show until the close lands in the data", async () => {
+  const { attachLive } = await import("./dashboard");
+  const q = { price: 705.85, time: "2026-12-10T20:44:04Z", high: 725.58, low: 704.2, prevClose: 724.75 };
+  const ev = [{ at: "2026-12-10T20:44:06Z", event: "intraday-check", quotes: { SPY: q } }] as any;
+  const open = () => [{ symbol: "SPY", lastClose: { date: "2026-12-09", c: 724.75 } }] as any;
+  const a = open(); attachLive(a, ev, new Date("2026-12-10T20:50:00Z"));
+  expect(a[0].live).toEqual(q);
+  const closed = [{ symbol: "SPY", lastClose: { date: "2026-12-10", c: 706.1 } }] as any; attachLive(closed, ev, new Date("2026-12-10T21:50:00Z"));
+  expect(closed[0].live).toBeUndefined();
+  const next = open(); attachLive(next, ev, new Date("2026-12-11T15:00:00Z")); // yesterday's quotes are stale
+  expect(next[0].live).toBeUndefined();
+});
+
+test("a brief's listed macro events, by name", async () => {
+  const { briefEvents } = await import("./dashboard");
+  expect(briefEvents("| 日期 | 状态 | 事件 |\n|---|---|---|\n| 2026-12-10（周四） | 今天，**已公布** | CPI 通胀 | 高 | 8:30 |\n| 2026-12-11（周五） | 明天 | **PPI** | 中 | 8:30 |")).toEqual(["CPI 通胀", "PPI"]);
 });
