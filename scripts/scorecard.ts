@@ -12,6 +12,7 @@
  *         not known yet).
  * Left out: test entries ("测试…") and decisions replaced before their first session closed.
  */
+import { THEME_CSS, THEME_HEAD, THEME_JS, THEME_SWITCH } from "./themes";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadJournal, stanceOf, type Entry, type Stance } from "../extensions/journal";
@@ -110,16 +111,17 @@ export function renderHtml(scores: Score[], now = new Date()): string {
   const rows = scores
     .map((s) => `<tr><td>#${s.id}</td><td><b>${esc(s.symbol)}</b></td><td>${eastern(s.created).date}</td><td>${s.report ? `<a target="_blank" rel="noopener" href="${esc(`file://${encodeURI(join(ROOT, s.report))}`)}">${esc(s.rec ?? "见报告")}</a>` : esc(s.rec ?? "—")}<small>${s.stance ?? "没法归类"}</small></td><td>${s.ref ? `${s.ref.c.toFixed(2)}<small>${s.ref.date}</small>` : "—"}</td>${HORIZONS.map((h) => td(s.at[h])).join("")}</tr>`)
     .join("");
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>圆桌派 · 决议成绩单</title><style>
-:root{--bg:#0e0e0d;--ink:#e9e6df;--ink3:#8f8a80;--line:#2a2926;--ok:#86c2a3;--bad:#ec6a4f;color-scheme:dark}
-@media (prefers-color-scheme:light){:root{--bg:#f5f3ee;--ink:#1c1b19;--ink3:#8a857c;--line:#dcd8cf;--ok:#3d8a67;--bad:#c4442c;color-scheme:light}}
+  return `<!DOCTYPE html><html lang="zh-CN"><head>${THEME_HEAD}<meta charset="utf-8"><title>圆桌派 · 决议成绩单</title><style>
+${THEME_CSS}
+:root{--ok:var(--accent);--bad:var(--warn)}
+.top{display:flex;align-items:center;justify-content:space-between}
 body{margin:0;padding:32px 40px;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,"PingFang SC",sans-serif}
-h1{font-weight:300;font-size:30px;margin:0 0 4px}p{color:var(--ink3);margin:0 0 20px;max-width:900px}
+h1{font-family:var(--serif);font-weight:300;font-size:30px;margin:0 0 4px}p{color:var(--ink3);margin:0 0 20px;max-width:900px}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
 th{font-weight:500;color:var(--ink3);font-size:12px}small{display:block;color:var(--ink3);font-size:11.5px}
 td.ok b{color:var(--ok)}td.bad b{color:var(--bad)}td.wait{color:var(--ink3)}a{color:inherit}
-</style></head><body><h1>决议成绩单</h1><p>${esc(summarize(scores))}。起点是投委会当时能看到的最后一个收盘价。买入：之后涨了算对；减仓：之后跌了算对；观望：没错过大涨（5 日 &gt;3%、20 日 &gt;5%）算对，按"没有持仓"理解。更新于 ${now.toLocaleString("zh-CN", { hour12: false })}。</p>
-<table><thead><tr><th>#</th><th>代码</th><th>决议日</th><th>建议</th><th>起点收盘</th>${HORIZONS.map((h) => `<th>${h} 个交易日后</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></body></html>`;
+</style></head><body><div class="top"><h1>决议成绩单</h1>${THEME_SWITCH}</div><p>${esc(summarize(scores))}。起点是投委会当时能看到的最后一个收盘价。买入：之后涨了算对；减仓：之后跌了算对；观望：没错过大涨（5 日 &gt;3%、20 日 &gt;5%）算对，按"没有持仓"理解。更新于 ${now.toLocaleString("zh-CN", { hour12: false })}。</p>
+<table><thead><tr><th>#</th><th>代码</th><th>决议日</th><th>建议</th><th>起点收盘</th>${HORIZONS.map((h) => `<th>${h} 个交易日后</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>${THEME_JS}</body></html>`;
 }
 
 export const scorecardPath = (root = ROOT) => join(root, "reports", "scorecard.html");

@@ -88,6 +88,28 @@ export interface Status {
   week: Week;
   briefDate?: string;
   lastCheck?: string;
+  results?: Released[]; // released macro events with what they said (reports/briefs/*.json)
+}
+
+/** A released macro event as the brief recorded it, with the page that shows it. */
+export interface Released {
+  at: string; // release moment, ISO
+  name: string;
+  headline: string; // "核心 CPI 同比 +2.9%（上期 —）；SPY +0.3%", or "" before FRED has it
+  href: string; // reports/briefs/<file>.html#ev-n
+}
+
+/** The briefs' sidecars → released events, newest record of each (the after-close recap wins: it has the day's move). */
+export function releasedFrom(files: { name: string; json: any }[]): Released[] {
+  const by = new Map<string, Released>();
+  for (const f of [...files].sort((a, b) => a.name.localeCompare(b.name)))
+    for (const r of f.json?.results ?? []) {
+      const key = `${r.date} ${r.name}`;
+      const prev = by.get(key);
+      if (prev && !r.headline && prev.headline) continue; // never replace a number with "not yet"
+      by.set(key, { at: etTime(r.date, r.at).toISOString(), name: r.name, headline: r.headline, href: `reports/briefs/${f.name.replace(/\.json$/, ".html")}#${r.anchor}` });
+    }
+  return [...by.values()].sort((a, b) => a.at.localeCompare(b.at));
 }
 
 const DAY = 86_400_000;
@@ -195,11 +217,11 @@ const minutes = (a: string, b: string) => {
 };
 
 /** The duty log: checks, triggers, the decisions they produced, briefs. Newest first. */
-export function buildActivity(journal: Entry[], events: WatchEvent[], briefs: { at: string; items: number }[]): Activity[] {
+export function buildActivity(journal: Entry[], events: WatchEvent[], briefs: { at: string; items: number; report?: string }[], recap: (at: string) => string | undefined = () => undefined): Activity[] {
   const out: Activity[] = [];
   for (const e of events) {
     if (e.event === "check")
-      out.push({ at: e.at, kind: "check", auto: true, title: `收盘后检查：看了 ${e.open ?? 0} 条决议的复查条件`, detail: e.hits?.length ? `${e.hits.map((i) => `#${i}`).join("、")} 的条件成立了` : "都没有触发，继续盯着" });
+      out.push({ at: e.at, kind: "check", auto: true, title: `收盘后检查：看了 ${e.open ?? 0} 条决议的复查条件`, detail: e.hits?.length ? `${e.hits.map((i) => `#${i}`).join("、")} 的条件成立了` : "都没有触发，继续盯着", report: recap(e.at) });
     else if (e.event === "review") {
       const px = e.hit?.closes ? Object.entries(e.hit.closes).map(([k, v]) => `${k} 收盘 ${v}`).join("，") : "";
       out.push({ at: e.at, kind: "trigger", auto: true, title: `发现 ${e.hit?.trigger ?? e.symbol}，自己召集投委会`, detail: [px && `${e.hit?.date} ${px}`, e.hit?.label && `决议 #${e.id} 的复查条件：${e.hit.label}`].filter(Boolean).join("；") });
@@ -221,7 +243,7 @@ export function buildActivity(journal: Entry[], events: WatchEvent[], briefs: { 
       report: d.report,
     });
   }
-  for (const b of briefs) out.push({ at: b.at, kind: "brief", auto: true, title: "写好开盘前简报", detail: `${b.items} 个宏观事件，台账里每条决议离触发还有多远` });
+  for (const b of briefs) out.push({ at: b.at, kind: "brief", auto: true, title: "写好开盘前简报", detail: `${b.items} 个宏观事件，台账里每条决议离触发还有多远`, report: b.report });
   return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
 
@@ -263,7 +285,7 @@ export function collect(now = new Date()): Status {
   const lastCheck = events.filter((e) => e.event === "check").at(-1)?.at;
 
   const briefDir = join(ROOT, "reports", "briefs");
-  const briefs = existsSync(briefDir) ? readdirSync(briefDir).filter((f) => f.endsWith(".md")).sort() : [];
+  const briefs = existsSync(briefDir) ? readdirSync(briefDir).filter((f) => /^\d{4}-\d{2}-\d{2}\.md$/.test(f)).sort() : [];
   const briefDate = briefs.at(-1)?.slice(0, 10);
   const macro = briefDate
     ? readFileSync(join(briefDir, briefs.at(-1)!), "utf8")
@@ -271,11 +293,26 @@ export function collect(now = new Date()): Status {
         .filter((l) => /^\|\s*\d{4}-\d{2}-\d{2}/.test(l))
     : [];
 
+  const sidecars = existsSync(briefDir) ? readdirSync(briefDir).filter((f) => f.endsWith(".json")).sort().slice(-6) : [];
+  const results = releasedFrom(
+    sidecars.flatMap((name) => {
+      try {
+        return [{ name, json: JSON.parse(readFileSync(join(briefDir, name), "utf8")) }];
+      } catch {
+        return [];
+      }
+    }),
+  );
   const briefInfo = briefs.map((f) => {
     const p = join(briefDir, f);
-    return { at: statSync(p).mtime.toISOString(), items: readFileSync(p, "utf8").split("\n").filter((l) => /^\|\s*\d{4}-\d{2}-\d{2}/.test(l)).length };
+    const html = `reports/briefs/${f.replace(/\.md$/, ".html")}`;
+    return { at: statSync(p).mtime.toISOString(), items: readFileSync(p, "utf8").split("\n").filter((l) => /^\|\s*\d{4}-\d{2}-\d{2}/.test(l)).length, report: existsSync(join(ROOT, html)) ? html : undefined };
   });
-  const activity = buildActivity(journal, events, briefInfo);
+  const recap = (at: string) => {
+    const f = `reports/briefs/${eastern(at).date}-close.html`;
+    return existsSync(join(ROOT, f)) ? f : undefined;
+  };
+  const activity = buildActivity(journal, events, briefInfo, recap);
   const a = assess({ jobs, events, lastCheck }, now);
   // a review only needs you when its advice changed (or it has no decision yet)
   const changed = recent.filter((r) => !r.change || r.change.changed);
@@ -291,7 +328,7 @@ export function collect(now = new Date()): Status {
   try {
     scorecard = summarize(scoreAll(journal));
   } catch {}
-  return { scorecard, calendar: cal?.events, calendarFetched: cal?.fetched, generated: now.toISOString(), level: a.level, headline, problems: a.problems, jobs, open, recent, closed, events: events.slice(-12).reverse(), macro, briefDate, lastCheck, activity, week: weekOf(activity, now) };
+  return { scorecard, calendar: cal?.events, calendarFetched: cal?.fetched, generated: now.toISOString(), level: a.level, headline, problems: a.problems, jobs, open, recent, closed, events: events.slice(-12).reverse(), macro, briefDate, lastCheck, activity, results, week: weekOf(activity, now) };
 }
 
 // ============================================================================

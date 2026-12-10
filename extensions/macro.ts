@@ -260,6 +260,51 @@ export const RELEASES = [
   { id: 53, name: "GDP", level: "中" },
 ];
 
+export interface MacroEvent {
+  date: string; // YYYY-MM-DD, US Eastern
+  name: string;
+  level: string; // 高 / 中
+  time: string;
+  at: number; // release time, minutes after midnight ET
+}
+
+/** FOMC decisions (federalreserve.gov) and FRED-calendar releases from `from` to `to`, by date. */
+export async function calendarEvents(from: string, to: string, signal?: AbortSignal): Promise<{ events: MacroEvent[]; gaps: string[] }> {
+  const events: MacroEvent[] = [];
+  const gaps: string[] = [];
+  try {
+    const res = await fetch("https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm", { headers: UA, signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const meetings = parseFomc(await res.text());
+    if (!meetings.length) throw new Error("页面格式变了，没有解析出会议日期");
+    for (const m of meetings)
+      if (m.decision >= from && m.decision <= to)
+        events.push({ date: m.decision, name: `FOMC 利率决议${m.sep ? "（含经济预测和点阵图）" : ""}`, level: "高", time: "美东 14:00 声明，14:30 记者会", at: 14 * 60 });
+  } catch (e) {
+    gaps.push(`FOMC 日历获取失败（${(e as Error).message}），请写明"FOMC 日期未核实"`);
+  }
+  const lists = await Promise.all(
+    RELEASES.map((r) =>
+      fred("release/dates", { release_id: String(r.id), realtime_start: from, realtime_end: "9999-12-31", include_release_dates_with_no_data: "true", sort_order: "asc", limit: "20" }, signal).then(
+        (j) => ({ r, dates: (j.release_dates ?? []).map((x: any) => String(x.date)) as string[], err: "" }),
+        (e: Error) => ({ r, dates: [] as string[], err: e.message }),
+      ),
+    ),
+  );
+  for (const { r, dates, err } of lists) {
+    if (err) gaps.push(`${r.name}：${err}`);
+    for (const d of dates) if (d >= from && d <= to) events.push({ date: d, name: r.name, level: r.level, time: "通常美东 8:30（开盘前）", at: 8 * 60 + 30 });
+  }
+  events.sort((a, b) => a.date.localeCompare(b.date));
+  return { events, gaps };
+}
+
+/** The dates on which FRED published a new vintage of a series (on or after `from`). */
+export async function fredVintages(id: string, from: string, signal?: AbortSignal): Promise<string[]> {
+  const j = await fred("series/vintagedates", { series_id: id, realtime_start: from }, signal);
+  return (j.vintage_dates ?? []).map(String);
+}
+
 tools.push({
   name: "mc_calendar",
   label: "MC: 宏观事件日历",
@@ -271,32 +316,7 @@ tools.push({
   async run(p, signal) {
     const from = today();
     const to = shiftDay(from, Math.min(120, p.days ?? 45));
-    const events: { date: string; name: string; level: string; time: string; at: number }[] = [];
-    const gaps: string[] = [];
-    try {
-      const res = await fetch("https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm", { headers: UA, signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const meetings = parseFomc(await res.text());
-      if (!meetings.length) throw new Error("页面格式变了，没有解析出会议日期");
-      for (const m of meetings)
-        if (m.decision >= from && m.decision <= to)
-          events.push({ date: m.decision, name: `FOMC 利率决议${m.sep ? "（含经济预测和点阵图）" : ""}`, level: "高", time: "美东 14:00 声明，14:30 记者会", at: 14 * 60 });
-    } catch (e) {
-      gaps.push(`FOMC 日历获取失败（${(e as Error).message}），请写明"FOMC 日期未核实"`);
-    }
-    const lists = await Promise.all(
-      RELEASES.map((r) =>
-        fred("release/dates", { release_id: String(r.id), realtime_start: from, realtime_end: "9999-12-31", include_release_dates_with_no_data: "true", sort_order: "asc", limit: "20" }, signal).then(
-          (j) => ({ r, dates: (j.release_dates ?? []).map((x: any) => String(x.date)) as string[], err: "" }),
-          (e: Error) => ({ r, dates: [] as string[], err: e.message }),
-        ),
-      ),
-    );
-    for (const { r, dates, err } of lists) {
-      if (err) gaps.push(`${r.name}：${err}`);
-      for (const d of dates) if (d >= from && d <= to) events.push({ date: d, name: r.name, level: r.level, time: "通常美东 8:30（开盘前）", at: 8 * 60 + 30 });
-    }
-    events.sort((a, b) => a.date.localeCompare(b.date));
+    const { events, gaps } = await calendarEvents(from, to, signal);
     const rows = events.map((e) => {
       const n = weekdaysBetween(from, e.date);
       const w = ["日", "一", "二", "三", "四", "五", "六"][new Date(e.date + "T00:00:00Z").getUTCDay()];

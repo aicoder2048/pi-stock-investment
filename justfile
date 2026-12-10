@@ -40,7 +40,7 @@ review *args:
 # 2. 自主运行（Agentic）
 # ============================================================================
 
-# macOS launchd, weekdays, US Eastern: 16:45 after-close job (data → option volume → watch), 08:30 brief
+# macOS launchd, weekdays, US Eastern: 16:45 after-close job (data → option volume → watch), 08:45 brief
 [group('2 自主运行')]
 [doc('定时任务：just schedule install | status | uninstall | run（默认 status）')]
 schedule cmd="status":

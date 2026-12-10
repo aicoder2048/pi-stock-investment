@@ -5,13 +5,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { marketDays } from "../extensions/market-hours";
 import { corridor, episodes, etTime, summary, type Status } from "./dashboard";
+import { THEME_CSS, THEME_HEAD, THEME_JS, THEME_SWITCH } from "./themes";
 import { ROOT } from "../extensions/market-data";
 
 type Open = Status["open"][number];
 type CalEvent = NonNullable<Status["calendar"]>[number];
 
 /** 圆桌派 logo (assets/logo/roundtable-pi.svg), coloured by the page's theme. */
-const LOGO = `<svg class="dk-logo" viewBox="0 0 64 64" aria-hidden="true"><defs><mask id="dk-logo-m"><rect width="64" height="64" fill="#fff"/><g transform="translate(32 35.2) scale(0.7) translate(-32 -33)" fill="none" stroke="#000" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 20 H50"/><path d="M24 20 V46"/><path d="M40 20 V40 Q40 46 46 46"/></g><circle cx="32" cy="12.5" r="6.2" fill="#000"/></mask></defs><circle cx="32" cy="32" r="28" fill="var(--accent)" mask="url(#dk-logo-m)"/><circle cx="32" cy="12.5" r="4" fill="var(--warn)"/></svg>`;
+export const LOGO = `<svg class="dk-logo" viewBox="0 0 64 64" aria-hidden="true"><defs><mask id="dk-logo-m"><rect width="64" height="64" fill="#fff"/><g transform="translate(32 35.2) scale(0.7) translate(-32 -33)" fill="none" stroke="#000" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 20 H50"/><path d="M24 20 V46"/><path d="M40 20 V40 Q40 46 46 46"/></g><circle cx="32" cy="12.5" r="6.2" fill="#000"/></mask></defs><circle cx="32" cy="32" r="28" fill="var(--accent)" mask="url(#dk-logo-m)"/><circle cx="32" cy="12.5" r="4" fill="var(--warn)"/></svg>`;
 const FAVICON = "data:image/svg+xml," + encodeURIComponent(readFileSync(join(ROOT, "assets/logo/roundtable-pi.svg"), "utf8").trim());
 
 const DAY = 86_400_000;
@@ -91,11 +92,46 @@ function allEvents(s: Status, now: Date): Ev[] {
   return out.filter((e) => e.at.getTime() >= now.getTime()).sort((a, b) => a.at.getTime() - b.at.getTime());
 }
 
+/** One line of a dial popover. */
+interface PopItem { when: string; title: string; sub?: string; href?: string; tone: Tone }
+interface Hist { at: Date; label: string; sub: string; href?: string; tone: Tone; kind: "macro" | "run" | "decision" }
+
+/** What already happened in the last 24 hours: released macro events (with what they said), runs, unattended decisions. */
+function history(s: Status, now: Date): Hist[] {
+  const from = now.getTime() - WINDOW, to = now.getTime();
+  const out: Hist[] = [];
+  for (const r of s.results ?? []) {
+    const t = Date.parse(r.at);
+    if (t > from && t <= to) out.push({ at: new Date(t), label: shortMacro(r.name), sub: r.headline || "已公布，FRED 还没有更新数值", href: r.href, tone: "warn", kind: "macro" });
+  }
+  for (const a of s.activity) {
+    const t = Date.parse(a.at);
+    if (t <= from || t > to) continue;
+    if (a.kind === "brief") out.push({ at: new Date(t), label: "开盘前简报", sub: "宏观结果、离触发线多远、未来 3 天", href: a.report, tone: "run", kind: "run" });
+    else if (a.kind === "check") out.push({ at: new Date(t), label: "收盘后值守", sub: a.detail ?? "", href: a.report, tone: "run", kind: "run" });
+    else if (a.kind === "decision" && a.auto) out.push({ at: new Date(t), label: a.title.replace(/^投委会给出决议 /, "决议 "), sub: a.detail ?? "", href: a.report, tone: "warn", kind: "decision" });
+  }
+  return out.sort((a, b) => a.at.getTime() - b.at.getTime());
+}
+
+/** What a future dot means, and where to read more. */
+function futureItem(s: Status, e: Ev, now: Date): PopItem {
+  const when = `${dayWord(e.at, now)} ${hm(e.at)}`;
+  if (e.kind === "job")
+    return { when, title: e.label === "简报" ? "开盘前简报" : "收盘后值守", tone: "run", sub: e.label === "简报" ? "写今日简报：已公布宏观事件的结果、离触发线多远" : "检查台账，触发了才开会；写收盘复盘（今天事件的数值和收盘涨跌）" };
+  if (e.kind === "review") {
+    const entry = s.open.find((x) => x.symbol === e.symbol);
+    return { when, title: e.label, tone: "warn", sub: entry ? `#${entry.id} ${entry.recommendation ?? ""} 到复查日，值守会召集投委会` : "到复查日，值守会召集投委会", href: entry?.report ? fileUrl(entry.report) : undefined };
+  }
+  if (e.kind === "macro") return { when, title: e.label, tone: e.tone, sub: `宏观事件${e.level ? ` · 重要度 ${e.level}` : ""} · 公布后结果出现在内圈，点开看数值和市场反应` };
+  return { when, title: e.label, tone: e.tone, sub: e.estimate ? "日期是预估" : undefined };
+}
+
 // ============================================================================
 // The dial
 // ============================================================================
 
-const W = 820, H = 640, CX = 410, CY = 320, R = 240;
+const W = 820, H = 640, CX = 410, CY = 320, R = 240, RH = R - 30; // RH: the inner "already happened" ring
 const pt = (deg: number, r: number) => {
   const a = (deg * Math.PI) / 180;
   return { x: CX + r * Math.sin(a), y: CY - r * Math.cos(a) };
@@ -123,7 +159,7 @@ function spread(items: { y: number }[], gap: number, lo: number, hi: number) {
   for (let i = 0; i < items.length; i++) items[i].y = Math.max(items[i].y, i ? items[i - 1].y + gap : lo); // a crowded side keeps order over bounds
 }
 
-function dial(s: Status, now: Date, evs: Ev[], nextRun?: Ev): string {
+function dial(s: Status, now: Date, evs: Ev[], nextRun: Ev | undefined, past: Hist[], pops: PopItem[][]): string {
   const end = now.getTime() + WINDOW;
   const inWin = evs.filter((e) => e.timed && e.at.getTime() < end);
   const clusters = cluster(inWin);
@@ -137,32 +173,35 @@ function dial(s: Status, now: Date, evs: Ev[], nextRun?: Ev): string {
     g += `<line class="dk-tick${major ? " major" : ""}" x1="${f1(a.x)}" y1="${f1(a.y)}" x2="${f1(b.x)}" y2="${f1(b.y)}"/>`;
   }
   for (const h of [6, 12, 18]) {
-    const p = pt(h * 15, R - 40);
+    const p = pt(h * 15, R - 44);
     g += `<text class="dk-num" x="${f1(p.x)}" y="${f1(p.y)}" text-anchor="middle" dominant-baseline="central">${h}</text>`;
   }
   // the day seam at midnight: today on the left of it, tomorrow on the right
   const tmr = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  const top = pt(0, R - 40);
+  const top = pt(0, R - 44);
   g += `<text class="dk-num" x="${CX}" y="${f1(top.y)}" text-anchor="middle" dominant-baseline="central">0</text>`;
   g += `<text class="dk-day" x="${CX - 16}" y="${f1(top.y + 26)}" text-anchor="end">今天 ${md(now)}</text>`;
   g += `<text class="dk-day" x="${CX + 16}" y="${f1(top.y + 26)}">明天 ${md(tmr)}</text>`;
 
-  // US regular session inside the window (weekdays, 9:30–16:00 ET), a faint inner band
+  // US regular session (weekdays 9:30–16:00 ET, in local time). Today's rest and tomorrow's session
+  // fall on the same hours of the face, so it is drawn and labelled once: the hours, not the days.
+  const sessions: { o: Date; c: Date }[] = [];
   for (let k = 0; k <= 1; k++) {
     const d = new Date(now.getTime() + k * DAY);
     const et = d.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-    const o = etTime(et, 570), c = etTime(et, 960);
     const wd = new Date(`${et}T12:00:00Z`).getUTCDay();
-    if (wd === 0 || wd === 6) continue;
-    const a = Math.max(o.getTime(), now.getTime()), b = Math.min(c.getTime(), end);
-    if (b <= a) continue;
-    const da = angleOf(new Date(a)), db0 = angleOf(new Date(b));
+    const o = etTime(et, 570), c = etTime(et, 960);
+    if (wd !== 0 && wd !== 6 && c.getTime() > now.getTime() && o.getTime() < end) sessions.push({ o, c });
+  }
+  const sess = sessions[0];
+  if (sess) {
+    const da = angleOf(sess.o), db0 = angleOf(sess.c);
     const db = db0 <= da ? db0 + 360 : db0;
     const r = R - 62;
     const p1 = pt(da, r), p2 = pt(db, r);
     g += `<path class="dk-session" d="M${f1(p1.x)} ${f1(p1.y)} A${r} ${r} 0 ${db - da > 180 ? 1 : 0} 1 ${f1(p2.x)} ${f1(p2.y)}"/>`;
-    const mid = pt((da + db) / 2, r - 50);
-    g += `<text class="dk-sess-t" x="${f1(mid.x)}" y="${f1(mid.y)}" text-anchor="middle" dominant-baseline="central">美股交易 ${hm(o)}–${hm(c)}</text>`;
+    const mid = pt((da + db) / 2, r - 66);
+    g += `<text class="dk-sess-t" x="${f1(mid.x)}" y="${f1(mid.y)}" text-anchor="middle" dominant-baseline="central">美股交易 ${hm(sess.o)}–${hm(sess.c)}</text>`;
   }
 
   // progress arc: now → next run (a full circle when the next run is more than 24h away)
@@ -190,16 +229,32 @@ function dial(s: Status, now: Date, evs: Ev[], nextRun?: Ev): string {
     const title = names.slice(0, 2).join(" · ") + (names.length > 2 ? ` +${names.length - 2}` : "");
     const fullTitle = names.join(" · ");
     const whenTxt = `${dayWord(l.c.at, now)} ${hm(l.c.at)}`;
-    dots += `<circle class="dk-dot ${tone}" data-t="${l.c.at.toISOString()}" cx="${f1(p.x)}" cy="${f1(p.y)}" r="8"><title>${esc(whenTxt + " " + fullTitle)}</title></circle>`;
-    lbls += `<g class="dk-lab ${tone}" data-t="${l.c.at.toISOString()}" data-deg="${f1(l.deg)}"><polyline class="dk-lead" points="${f1(p.x)},${f1(p.y)} ${f1(l.ex)},${f1(l.ey)} ${f1(l.right ? lx - 8 : lx + 8)},${f1(l.y)}"/>
+    pops.push([...l.c.evs].sort((x, y) => order[x.kind] - order[y.kind]).map((e) => futureItem(s, e, now)));
+    const pi = pops.length - 1;
+    dots += `<g class="dk-fut" data-pop="${pi}" tabindex="0" role="button" aria-label="${esc(whenTxt + " " + fullTitle)}"><circle class="dk-hit" cx="${f1(p.x)}" cy="${f1(p.y)}" r="16"/><circle class="dk-dot ${tone}" data-t="${l.c.at.toISOString()}" cx="${f1(p.x)}" cy="${f1(p.y)}" r="8"/></g>`;
+    lbls += `<g class="dk-lab ${tone}" data-pop="${pi}" data-t="${l.c.at.toISOString()}" data-deg="${f1(l.deg)}"><polyline class="dk-lead" points="${f1(p.x)},${f1(p.y)} ${f1(l.ex)},${f1(l.ey)} ${f1(l.right ? lx - 8 : lx + 8)},${f1(l.y)}"/>
       <text x="${lx}" y="${f1(l.y - 5)}" text-anchor="${l.right ? "start" : "end"}"><tspan class="dk-lt">${esc(whenTxt)}</tspan><tspan class="dk-ln" x="${lx}" dy="21">${esc(title)}</tspan></text></g>`;
+  }
+
+  // inner ring: the last 24 hours, behind the hand. Each dot opens what came of it.
+  g += `<circle class="dk-hring" cx="${CX}" cy="${CY}" r="${RH}"/>`;
+  let pdots = "";
+  for (const c of cluster(past as unknown as Ev[]) as unknown as { at: Date; evs: Hist[] }[]) {
+    const deg = angleOf(c.at);
+    const p = pt(deg, RH);
+    const tone: Tone = c.evs.some((e) => e.tone === "warn") ? "warn" : "run";
+    const items = c.evs.map((e) => ({ when: `${dayWord(e.at, now)} ${hm(e.at)}`, title: e.label, sub: e.sub, href: e.href ? fileUrl(e.href) : undefined, tone: e.tone }));
+    pops.push(items);
+    const macro = c.evs.find((e) => e.kind === "macro");
+    const lp = pt(deg, RH - 38);
+    pdots += `<g class="dk-past ${tone}" data-pop="${pops.length - 1}" tabindex="0" role="button" aria-label="${esc(items.map((i) => `${i.when} ${i.title}`).join("；"))}"><circle class="dk-hit" cx="${f1(p.x)}" cy="${f1(p.y)}" r="15"/><circle class="dk-pdot" cx="${f1(p.x)}" cy="${f1(p.y)}" r="6.5"/>${c.evs.length > 1 ? `<text class="dk-pn" x="${f1(p.x)}" y="${f1(p.y)}" text-anchor="middle" dominant-baseline="central">${c.evs.length}</text>` : ""}${macro ? `<text class="dk-pl" x="${f1(lp.x)}" y="${f1(lp.y)}" text-anchor="middle" dominant-baseline="central">${esc(macro.label)} ↗</text>` : ""}</g>`;
   }
 
   // the hand: now
   const tip = pt(0, R + 15);
   g += `<g class="dk-hand" transform="rotate(${f1(nowDeg)} ${CX} ${CY})"><line x1="${CX}" y1="${CY - R + 16}" x2="${CX}" y2="${CY - R - 6}"/><path d="M${CX - 7} ${f1(tip.y - 9)} L${CX + 7} ${f1(tip.y - 9)} L${CX} ${f1(tip.y + 3)} Z"/></g>`;
 
-  return `<svg class="dk-face" viewBox="0 0 ${W} ${H}" role="img" aria-label="未来 24 小时表盘">${g}${dots}${lbls}</svg>`;
+  return `<svg class="dk-face" viewBox="0 0 ${W} ${H}" role="img" aria-label="24 小时表盘：外圈未来，内圈过去">${g}${pdots}${dots}${lbls}</svg>`;
 }
 
 // ============================================================================
@@ -284,7 +339,7 @@ export function renderHtml(s: Status): string {
     ? eps.map((p) => {
         const t = new Date(p.at);
         const bad = p.steps.some((x) => x.kind === "failed");
-        const rep = p.steps.find((x) => x.report)?.report;
+        const rep = p.steps.find((x) => x.kind === "decision" && x.report)?.report ?? p.steps.find((x) => x.report)?.report; // a new decision first, else the brief / recap
         return `<div class="dk-ev${bad ? " bad" : ""}"><span class="dk-ok">${bad ? "!" : "✓"}</span><span class="dk-et">${esc(dayWord(t, now))} ${hm(t)}</span><span class="dk-ew">${esc(p.title)} · ${rep ? `<a target="_blank" rel="noopener" href="${esc(fileUrl(rep))}">${esc(p.outcome)}</a>` : esc(p.outcome)}</span><span class="dk-ago">${ago(t.getTime(), nowMs)}</span></div>`;
       }).join("")
     : `<div class="dk-ev"><span class="dk-ok">·</span><span class="dk-ew">还没有值守记录</span></div>`;
@@ -335,11 +390,16 @@ export function renderHtml(s: Status): string {
     tick.push(`<span class="dk-ti"><span class="${m.tone === "warn" ? "dk-hot" : "dk-mute"}">◆</span> ${esc(m.label)}${m.estimate ? "（预估）" : ""} <span class="dk-mute">${esc(m.timed && m.at.getTime() - nowMs < 7 * DAY ? `${dayWord(m.at, now)} ${hm(m.at)}` : md(m.at))}</span></span>`);
   const tickHtml = tick.join('<span class="dk-sep">│</span>');
 
+  // ---- the dial: its popovers, and the newest released result for the center
+  const pops: PopItem[][] = [];
+  const past = history(s, now);
+  const dialSvg = dial(s, now, evs, nextRun, past, pops);
+  const fresh24 = [...(s.results ?? [])].reverse().find((r) => Date.parse(r.at) <= nowMs && nowMs - Date.parse(r.at) < WINDOW);
+
   // ---- center text
   const centerWhat = nextRun ? `${dayWord(nextRun.at, now)} ${hm(nextRun.at)} · ${RUN_VERB[nextRun.label] ?? nextRun.label}` : "定时任务没有安装";
   const nowHm = hm(now);
 
-  const light = `--bg:#f5f3ee;--panel:#f5f3ee;--ink:#1c1b19;--ink2:#6f6b64;--ink3:#a8a39a;--line:#dcd8cf;--line2:#e7e3da;--accent:#3d8a67;--accent-soft:rgba(61,138,103,.10);--warn:#c4442c;--warn-soft:rgba(196,68,44,.09);color-scheme:light`;
   const claimHtml = (c: Claim) => {
     const at = c.hot ? c.text.lastIndexOf(c.hot) : -1;
     return at >= 0 ? `${esc(c.text.slice(0, at))}<em>${esc(c.hot!)}</em>${esc(c.text.slice(at + c.hot!.length))}` : esc(c.text);
@@ -349,12 +409,11 @@ export function renderHtml(s: Status): string {
     .join("");
   const pager = claims.length > 1 ? `<div class="dk-pager" role="tablist">${claims.map((_, i) => `<button class="${i ? "" : "on"}" aria-label="第 ${i + 1} 条"></button>`).join("")}<span>${claims.length} 只临近触发线，轮流显示</span></div>` : "";
   return `<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="300">
+<html lang="zh-CN"><head>${THEME_HEAD}<meta charset="utf-8"><meta http-equiv="refresh" content="300">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>圆桌派 · 事件表盘</title><link rel="icon" href="${FAVICON}">
 <style>
-:root{--bg:#0e0e0d;--panel:#0e0e0d;--ink:#e9e6df;--ink2:#8e8a83;--ink3:#55524d;--line:#2a2926;--line2:#1f1e1c;--accent:#86c2a3;--accent-soft:rgba(134,194,163,.12);--warn:#ec6a4f;--warn-soft:rgba(236,106,79,.12);color-scheme:dark}
-@media (prefers-color-scheme:light){:root:where(:not([data-theme="dark"])){${light}}}
-:root[data-theme="light"]{${light}}
+${THEME_CSS}
+.dk-concl,.dk-cd{font-family:var(--serif)}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0;height:100%}
 body{background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;min-height:100vh;overflow-x:clip}
@@ -436,13 +495,40 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .dk-num{fill:var(--ink2);font-size:14px;font-weight:400}
 .dk-day{fill:var(--ink3);font-size:12.5px}
 .dk-session{fill:none;stroke:var(--ink3);stroke-width:3;stroke-linecap:round;opacity:.7}
-.dk-sess-t{fill:var(--ink3);font-size:12.5px}
+.dk-sess-t{fill:var(--ink3);font-size:12px}
 .dk-hand line{stroke:var(--accent);stroke-width:2.5;stroke-linecap:round}
 .dk-hand path{fill:var(--accent)}
 .dk-dot{fill:var(--bg);stroke:var(--ink2);stroke-width:2}
 .dk-dot.run{stroke:var(--accent);fill:var(--accent)}
 .dk-dot.warn{stroke:var(--warn);fill:var(--warn)}
 .dk-dot.dk-done,.dk-lab.dk-done{opacity:.3}
+.dk-hit{fill:transparent}
+.dk-fut,.dk-past,.dk-lab{cursor:pointer;outline:none}
+.dk-fut:hover .dk-dot,.dk-fut:focus-visible .dk-dot,.dk-fut.on .dk-dot{stroke-width:4;r:10}
+.dk-lab:hover .dk-ln{opacity:.8}
+.dk-hring{fill:none;stroke:var(--line);stroke-width:1;stroke-dasharray:2 5}
+.dk-pdot{fill:var(--bg);stroke-width:2.5}
+.dk-past.run .dk-pdot{stroke:var(--accent)}.dk-past.warn .dk-pdot{stroke:var(--warn)}
+.dk-past:hover .dk-pdot,.dk-past:focus-visible .dk-pdot,.dk-past.on .dk-pdot{r:9}
+.dk-past.run:hover .dk-pdot,.dk-past.run.on .dk-pdot{fill:var(--accent-soft)}.dk-past.warn:hover .dk-pdot,.dk-past.warn.on .dk-pdot{fill:var(--warn-soft)}
+.dk-pn{font-size:9.5px;font-weight:700;fill:var(--ink);pointer-events:none}
+.dk-pl{font-size:12.5px;font-weight:600;fill:var(--warn)}
+.dk-past:hover .dk-pl{opacity:.8}
+.dk-pop{position:absolute;z-index:5;width:300px;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.28);padding:6px 0;font-size:13px}
+.dk-pop[hidden]{display:none}
+.dk-pi{display:block;padding:9px 14px;color:inherit;text-decoration:none;border-left:2px solid transparent}
+.dk-pi+.dk-pi{border-top:1px solid var(--line2)}
+.dk-pi.warn{border-left-color:var(--warn)}.dk-pi.run{border-left-color:var(--accent)}
+a.dk-pi:hover,a.dk-cres:hover{text-decoration:none}
+a.dk-pi:hover{background:var(--line2)}
+a.dk-pi:hover .dk-pgo{color:var(--ink)}
+.dk-pw{font-size:11.5px;color:var(--ink3)}
+.dk-pt{font-size:14.5px;font-weight:600;margin:1px 0}
+.dk-ps{color:var(--ink2);line-height:1.45}
+.dk-pgo{display:inline-block;margin-top:4px;font-size:12px;color:var(--accent)}
+.dk-cres{pointer-events:auto;display:inline-flex;flex-direction:column;align-items:center;margin-top:12px;padding:5px 12px;border:1px solid var(--warn);border-radius:8px;color:var(--ink);text-decoration:none;font-size:13px;white-space:nowrap}
+.dk-cres span{font-size:11.5px;color:var(--warn);letter-spacing:.06em}
+.dk-cres:hover{background:var(--warn-soft)}
 .dk-lab text{fill:var(--ink)}
 .dk-lead{fill:none;stroke:var(--ink3);stroke-width:1}
 .dk-lt{font-size:14px;fill:var(--ink2)}
@@ -451,7 +537,7 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .dk-lab.run .dk-ln{fill:var(--accent)}
 .dk-cin{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;pointer-events:none;white-space:nowrap}
 .dk-ck{font-size:12.5px;color:var(--ink3);letter-spacing:.08em}
-.dk-cd{font-size:50px;font-weight:200;letter-spacing:.02em;line-height:1.15;margin:4px 0}
+.dk-cd{font-size:44px;font-weight:200;letter-spacing:.02em;line-height:1.15;margin:4px 0}
 .dk-cd.long{font-size:34px;padding:8px 0}
 .dk-cw{font-size:14px;color:var(--accent)}
 .dk-cn{font-size:12px;color:var(--ink3);margin-top:8px;letter-spacing:.04em}
@@ -479,7 +565,7 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style></head><body>
 <header class="dk-top">
-  <div class="dk-meta"><span class="dk-brand">${LOGO}圆桌派<small>ROUNDTABLE PI</small></span><span class="dk-pill ${level}"><i></i>${esc(pill)}</span><span class="dk-clocks"><span>本地 <b data-tz="">--:--:--</b></span><span>美东 <b data-tz="America/New_York">--:--:--</b></span><span class="dk-mkt" data-days="${esc(JSON.stringify(Object.fromEntries([...marketDays(now.getFullYear()), ...marketDays(now.getFullYear() + 1)].map((d) => [d.date, d]))))}"></span></span><span class="dk-stamp">数据 ${esc(dayWord(now, now))} ${nowHm} · 只给建议，从不下单</span></div>
+  <div class="dk-meta"><span class="dk-brand">${LOGO}圆桌派<small>ROUNDTABLE PI</small></span><span class="dk-pill ${level}"><i></i>${esc(pill)}</span><span class="dk-clocks"><span>本地 <b data-tz="">--:--:--</b></span><span>美东 <b data-tz="America/New_York">--:--:--</b></span><span class="dk-mkt" data-days="${esc(JSON.stringify(Object.fromEntries([...marketDays(now.getFullYear()), ...marketDays(now.getFullYear() + 1)].map((d) => [d.date, d]))))}"></span></span><span class="dk-stamp">数据 ${esc(dayWord(now, now))} ${nowHm} · 只给建议，从不下单</span>${THEME_SWITCH}</div>
   <div class="dk-slides">${slides}</div>${pager}
 </header>
 <div class="dk-ticker" aria-label="行情滚动条"><div class="dk-track"><div>${tickHtml}</div><div aria-hidden="true">${tickHtml}</div></div></div>
@@ -490,14 +576,16 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
     ${rows.length ? `<div class="dk-scale">中点 = 现价 · 两端 = ±${SCALE}%（平方根刻度）</div>` : ""}
   </section>
   <section class="dk-col dk-center">
-    <div class="dk-h">未来 24 小时<span>本地时间 · 0 点在正上方，顺时针</span></div>
+    <div class="dk-h">24 小时表盘<span>外圈是接下来的事，内圈是过去 24 小时 · 点圆点看详情和结果</span></div>
     <div class="dk-dialwrap">
-      ${dial(s, now, evs, nextRun)}
+      ${dialSvg}
+      <div class="dk-pop" hidden></div>
+      <script type="application/json" id="dk-pops">${JSON.stringify(pops).replace(/</g, "\\u003c")}</script>
       <div class="dk-cin" data-runs="${runsJson}">
         <div class="dk-ck">距下一次自动运行</div>
         <div class="dk-cd${nextRun && nextRun.at.getTime() - nowMs >= DAY ? " long" : ""}" data-count>${nextRun ? "--:--:--" : "—"}</div>
         <div class="dk-cw" data-what>${esc(centerWhat)}</div>
-        <div class="dk-cn">现在 <span data-clock>${nowHm}</span></div>
+        ${fresh24 ? `<a class="dk-cres" target="_blank" rel="noopener" href="${esc(fileUrl(fresh24.href))}"><span>刚公布 · ${esc(shortMacro(fresh24.name))}</span>${esc(fresh24.headline || "FRED 还没有更新数值")} ↗</a>` : ""}
       </div>
     </div>
   </section>
@@ -571,7 +659,61 @@ const PAGE_LOAD = Date.now();
   };
   tick(); setInterval(tick, 1000);
 }
+{
+  // Dial popovers: hover previews, click pins (a dot with one link opens it), Esc or a click elsewhere closes.
+  const wrap = document.querySelector(".dk-dialwrap");
+  const pop = wrap && wrap.querySelector(".dk-pop");
+  const data = JSON.parse((document.getElementById("dk-pops") || {}).textContent || "[]");
+  let pinned = null;
+  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const base = "";
+  const show = (el) => {
+    const items = data[+el.dataset.pop] || [];
+    pop.innerHTML = items.map((i) => {
+      const body = '<div class="dk-pw">' + esc(i.when) + '</div><div class="dk-pt">' + esc(i.title) + '</div>' + (i.sub ? '<div class="dk-ps">' + esc(i.sub) + '</div>' : '') + (i.href ? '<span class="dk-pgo">打开 ↗</span>' : '');
+      return i.href ? '<a class="dk-pi ' + i.tone + '" target="_blank" rel="noopener" href="' + esc(base + i.href) + '">' + body + '</a>' : '<div class="dk-pi ' + i.tone + '">' + body + '</div>';
+    }).join("");
+    pop.hidden = false;
+    const w = wrap.getBoundingClientRect(), r = el.getBoundingClientRect();
+    const outward = r.left + r.width / 2 > w.left + w.width / 2; // open away from the center, so the countdown stays visible
+    let x = outward ? r.right - w.left + 6 : r.left - w.left - pop.offsetWidth - 6;
+    let y = r.top - w.top + r.height / 2 - pop.offsetHeight / 2;
+    x = Math.max(4, Math.min(x, w.width - pop.offsetWidth - 4));
+    y = Math.max(4, Math.min(y, w.height - pop.offsetHeight - 4));
+    pop.style.left = x + "px"; pop.style.top = y + "px";
+  };
+  // leaving a dot starts a short grace period, so the pointer can cross the gap into the popover
+  let timer = 0, owner = null;
+  const cancel = () => { clearTimeout(timer); timer = 0; };
+  const hide = () => { cancel(); timer = setTimeout(() => { if (!pinned) { pop.hidden = true; owner = null; } }, 350); };
+  const unpin = () => { cancel(); if (pinned) pinned.classList.remove("on"); pinned = null; owner = null; pop.hidden = true; };
+  if (pop) {
+    for (const el of wrap.querySelectorAll("[data-pop]")) {
+      el.addEventListener("mouseenter", () => { cancel(); if (!pinned && owner !== el) { owner = el; show(el); } });
+      el.addEventListener("mouseleave", hide);
+      el.addEventListener("focus", () => { cancel(); if (!pinned) { owner = el; show(el); } });
+      el.addEventListener("blur", hide);
+      const open = (ev) => {
+        ev.stopPropagation();
+        const items = data[+el.dataset.pop] || [];
+        const links = items.filter((i) => i.href);
+        if (items.length === 1 && links.length === 1) { window.open(base + links[0].href, "_blank", "noopener"); return; }
+        if (pinned === el) return unpin();
+        if (pinned) pinned.classList.remove("on");
+        pinned = el; owner = el; el.classList.add("on"); show(el);
+      };
+      el.addEventListener("click", open);
+      el.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(ev); } });
+    }
+    pop.addEventListener("mouseenter", cancel);
+    pop.addEventListener("mouseleave", hide);
+    pop.addEventListener("click", (ev) => ev.stopPropagation());
+    document.addEventListener("click", unpin);
+    document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") unpin(); });
+  }
+}
 </script>
+${THEME_JS}
 </body></html>
 `;
 }

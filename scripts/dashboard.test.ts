@@ -151,3 +151,17 @@ describe("rendering", () => {
     expect(pluginScript("/a b/bun", "/p'q")).toContain(`cd '/p'\\''q' && exec '/a b/bun' scripts/dashboard.ts --menubar`);
   });
 });
+
+test("released events from the briefs' sidecars: the recap's numbers win, 'not yet' never replaces a number", async () => {
+  const { releasedFrom } = await import("./dashboard");
+  const r = releasedFrom([
+    { name: "2026-12-10.json", json: { results: [{ name: "CPI 通胀", date: "2026-12-10", at: 510, anchor: "ev-1", headline: "" }, { name: "FOMC", date: "2026-12-09", at: 840, anchor: "ev-0", headline: "SPY +0.1%" }] } },
+    { name: "2026-12-10-close.json", json: { results: [{ name: "CPI 通胀", date: "2026-12-10", at: 510, anchor: "ev-0", headline: "核心 CPI 同比 +2.9%" }] } },
+    { name: "2026-12-11.json", json: { results: [{ name: "FOMC", date: "2026-12-09", at: 840, anchor: "ev-0", headline: "" }] } },
+  ]);
+  expect(r.map((x) => [x.name, x.headline, x.href])).toEqual([
+    ["FOMC", "SPY +0.1%", "reports/briefs/2026-12-10.html#ev-0"],
+    ["CPI 通胀", "核心 CPI 同比 +2.9%", "reports/briefs/2026-12-10-close.html#ev-0"],
+  ]);
+  expect(r[1].at).toBe("2026-12-10T13:30:00.000Z"); // 8:30 ET
+});

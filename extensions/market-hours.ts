@@ -69,3 +69,13 @@ export function nextTradingDay(date: string): string {
     if (isTradingDay(d)) return d;
   }
 }
+
+/** The last trading day strictly before a date. */
+export function prevTradingDay(date: string): string {
+  let t = Date.parse(date + "T12:00:00Z");
+  for (;;) {
+    t -= 86_400_000;
+    const d = new Date(t).toISOString().slice(0, 10);
+    if (isTradingDay(d)) return d;
+  }
+}

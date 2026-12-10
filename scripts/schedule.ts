@@ -8,7 +8,7 @@
  *
  * Jobs (weekdays, US Eastern, converted to this Mac's time zone at install):
  *   after-close 16:45  scripts/after-close.sh: update data → option volume → just watch
- *   brief       08:30  scripts/brief.ts: the pre-open brief (notification only)
+ *   brief       08:45  scripts/brief.ts: the pre-open brief (notification only; 15 minutes after the 8:30 releases so FRED has them)
  *
  * launchd runs a job missed while the Mac slept when it wakes; not when it was shut down.
  * The PATH of the installing shell is stored in the job, so bun / just / pi / edge-tts resolve.
@@ -29,7 +29,7 @@ export interface Job {
 
 export const JOBS: Job[] = [
   { name: "after-close", et: { hour: 16, minute: 45 }, what: "收盘后：更新数据 → 期权成交量 → 检查台账", args: ["/bin/bash", join(ROOT, "scripts/after-close.sh")] },
-  { name: "brief", et: { hour: 8, minute: 30 }, what: "开盘前：今日简报（只通知）", args: [process.execPath, join(ROOT, "scripts/brief.ts")] },
+  { name: "brief", et: { hour: 8, minute: 45 }, what: "开盘前：今日简报（只通知）", args: [process.execPath, join(ROOT, "scripts/brief.ts")] },
 ];
 
 export const label = (j: Job) => `com.ollamapi.committee.${j.name}`;
