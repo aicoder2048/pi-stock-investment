@@ -196,6 +196,16 @@ flowchart LR
 - 同一代码出了新决议，旧的自动标为"被新决议取代"；没写到期默认 30 天。
 - 你不用管理台账。只有你的情况变了（已经买了、不再关注），才用 `/journal close 编号 原因` 关掉一条。
 
+### 看它在做什么：看板和菜单栏
+
+```bash
+just dashboard            # 在浏览器打开看板
+just menubar install      # 菜单栏图标（先 brew install --cask swiftbar）
+```
+
+- **看板**（`reports/dashboard.html`，只在本机）：系统是否正常、两个任务下次什么时候跑、最近自动触发的复查和它产生的新决议（可点开 PDF）、每条等待事项离触发线还有多远（进度条）、宏观事件、最近的运行记录。每次定时任务跑完自动更新，页面每 5 分钟自动重新载入。
+- **菜单栏图标**：绿色对勾 = 正常；橙色铃铛 = 最近 3 天有自动复查、出了新决议；红色三角 = 有问题要处理。数字是等待复查的条数。点开能看到每条事项、点 PDF、打开看板。每 5 分钟刷新。
+
 ### 定时任务
 
 ```bash
@@ -234,6 +244,8 @@ just brief                # 现在生成一份今日简报
 | 自主运行 | `just schedule install` / `status` / `uninstall` / `run` | 安装 / 查看 / 卸载定时任务，或手动跑一次收盘后任务 |
 | | `just watch` | 检查决议台账，触发了才开会；`--dry-run` 只看不做 |
 | | `just brief` | 生成今日简报 |
+| | `just dashboard` | 打开自主运行看板 |
+| | `just menubar install` / `uninstall` | 菜单栏图标（需要 SwiftBar） |
 | 专家 | `just pi-ta` · `pi-fa` · `pi-na` · `pi-mc` · `pi-se` · `pi-rm` · `pi-red` · `pi-bt` | 单独找技术 / 基本面 / 新闻 / 宏观 / 情绪 / 风险 / 反方 / 策略验证，不经过 PM |
 | 数据 | `just data` / `just data all` / `just data NVDA` | 更新日线：跟踪中的代码 / 全部 / 指定代码 |
 | | `just options-volume` | 期权成交量历史（可选，Massive） |
@@ -251,7 +263,7 @@ just brief                # 现在生成一份今日简报
 | `.env` | API key | 否 |
 | `data/` | 日线数据库（10 年、只存已收盘 K 线，缺的自动补）；`just data` / `just data all` / `just data AMD TSLA` 手动更新 | 否 |
 | `data/iv/`、`data/options-volume/` | 隐含波动率和期权成交量历史（用 Massive 时才有；`just options-volume` 补齐） | 否 |
-| `reports/` | 决议 PDF 和每日简报 | 否 |
+| `reports/` | 决议 PDF、每日简报、看板 `dashboard.html` | 否 |
 | `journal/` | 决议台账和检查记录 | 否 |
 | `committee-logs/`、`logs/` | 专家运行记录和定时任务日志，可定期清理 | 否 |
 

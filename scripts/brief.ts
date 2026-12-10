@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { describe, loadJournal, type Entry } from "../extensions/journal";
 import { tools as macroTools } from "../extensions/macro";
 import { dataDir, parseCsv, ROOT } from "../extensions/market-data";
+import { writeDashboard } from "./dashboard";
 import { eastern } from "./watch";
 
 // ============================================================================
@@ -114,6 +115,11 @@ else if (import.meta.main) {
   writeFileSync(file, text + "\n");
   console.log(text);
   console.log(`\n—— 已保存 ${file.slice(ROOT.length + 1)}`);
+  try {
+    writeDashboard(); // keep reports/dashboard.html current
+  } catch {
+    // the brief matters more than the page
+  }
 
   if (process.env.COMMITTEE_NOTIFY !== "off" && process.platform === "darwin") {
     const todayEvents = events.filter((r) => r.includes(today)).map((r) => r.split("|")[3]?.trim());

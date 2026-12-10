@@ -53,6 +53,18 @@ schedule cmd="status":
 watch *args:
     @bun scripts/watch.ts "$@"
 
+# One page for the autonomous committee: reports/dashboard.html (refreshed by every scheduled run)
+[group('2 自主运行')]
+[doc('打开自主运行看板（浏览器）：状态、下次运行、等待复查、最近触发')]
+dashboard:
+    @bun scripts/dashboard.ts --open
+
+# SwiftBar menu-bar icon (brew install --cask swiftbar first)
+[group('2 自主运行')]
+[doc('菜单栏图标：just menubar install | uninstall（需要 SwiftBar）')]
+menubar cmd="install":
+    @bun scripts/menubar.ts {{cmd}}
+
 # No model: open journal items, distance to each price line, macro events → reports/briefs/<date>.md
 [group('2 自主运行')]
 [doc('生成今日简报（不用大模型），存到 reports/briefs/')]
