@@ -39,6 +39,7 @@ def main() -> None:
     ap.add_argument("--meta")
     ap.add_argument("--classification", default="内部资料 · 不构成投资建议")
     ap.add_argument("--footer")
+    ap.add_argument("--logo", help="PNG shown left of the header title")
     ap.add_argument("--pagesize", default="letter", choices=["letter", "a4"])
     a = ap.parse_args()
     with open(a.input, encoding="utf-8") as f:
@@ -47,7 +48,7 @@ def main() -> None:
     tmp = a.output + ".part"
     r = Report(tmp, title=clean(a.title), subtitle=a.subtitle and clean(a.subtitle), meta=a.meta and clean(a.meta),
                classification=a.classification, footer=a.footer and clean(a.footer), header_title=clean(a.title),
-               pagesize=a.pagesize)
+               pagesize=a.pagesize, logo=a.logo if a.logo and os.path.exists(a.logo) else None)
     md_to_pdf(r, md)
     r.build(verbose=False)
     os.replace(tmp, a.output)  # never leave a half-written PDF under the final name

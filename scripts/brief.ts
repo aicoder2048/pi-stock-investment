@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { describe, loadJournal, type Entry } from "../extensions/journal";
 import { tools as macroTools } from "../extensions/macro";
 import { dataDir, parseCsv, ROOT } from "../extensions/market-data";
+import { refreshCalendar } from "./calendar";
 import { writeDashboard } from "./dashboard";
 import { eastern } from "./watch";
 
@@ -115,6 +116,11 @@ else if (import.meta.main) {
   writeFileSync(file, text + "\n");
   console.log(text);
   console.log(`\n—— 已保存 ${file.slice(ROOT.length + 1)}`);
+  try {
+    await refreshCalendar(); // macro events and earnings dates for the dashboard
+  } catch {
+    // the calendar keeps what it had
+  }
   try {
     writeDashboard(); // keep reports/dashboard.html current
   } catch {

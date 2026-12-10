@@ -1,4 +1,13 @@
-# 投资委员会（pi 多专家投资分析）
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/roundtable-pi-dark.svg">
+    <img src="assets/logo/roundtable-pi.svg" width="96" alt="圆桌派 Roundtable Pi">
+  </picture>
+</p>
+
+# 圆桌派 Roundtable Pi
+
+**基于 pi 的多专家投资委员会。**
 
 投资组合经理（PM）主持投委会。PM 没有行情工具，只能召集专家；每位专家是一个独立的 pi 进程，用自己的工具拿数据（数字由工具算，不靠模型心算），专家之间看不到对方的报告。PM 汇总后给出投委会决议。
 
@@ -203,7 +212,7 @@ just dashboard            # 在浏览器打开看板
 just menubar install      # 菜单栏图标（先 brew install --cask swiftbar）
 ```
 
-- **看板**（`reports/dashboard.html`，只在本机）：系统是否正常、两个任务下次什么时候跑、最近自动触发的复查和它产生的新决议（可点开 PDF）、每条等待事项离触发线还有多远（进度条）、宏观事件、最近的运行记录。每次定时任务跑完自动更新，页面每 5 分钟自动重新载入。
+- **看板**（`reports/dashboard.html`，只在本机）："事件表盘"。顶部一句话结论（有没有要你处理的事、接下来最可能发生什么），下面一条行情滚动条。左栏：在盯的每只股票离上下触发线多远，以及它的下一件事（复查日等）；中栏：一块 24 小时表盘，指针是现在，绿色弧线倒数到下一次自动运行，未来 24 小时的事（简报、值守、CPI 等宏观事件、复查日）按时间挂在外圈；右栏：24 小时以后的事（宏观事件、所盯股票的财报日和除息日，60 天内）和最近两次值守的记录。日历缓存在 `data/calendar.json`，简报和收盘后值守会刷新它。每次定时任务跑完自动更新，页面每 5 分钟自动重新载入。
 - **菜单栏图标**：绿色对勾 = 正常；橙色铃铛 = 最近 3 天有自动复查、出了新决议；红色三角 = 有问题要处理。数字是等待复查的条数。点开能看到每条事项、点 PDF、打开看板。每 5 分钟刷新。
 
 ### 定时任务
@@ -271,7 +280,7 @@ just brief                # 现在生成一份今日简报
 
 ## 其他
 
-- **使用指南（PDF）**：`docs/投资委员会使用指南.pdf`，12 页，适合从头读一遍；源文件 `docs/user-guide.md`，改完用 techdoc-pdf 重新生成。
+- **使用指南（PDF）**：`docs/圆桌派使用指南.pdf`，12 页，适合从头读一遍；源文件 `docs/user-guide.md`，改完用 techdoc-pdf 重新生成。
 - **PDF 技能**：`skills/finance-report-pdf/` 能把 Markdown 做成专业 PDF：`just pdf openai -p "/skill:finance-report-pdf 把 notes.md 做成 PDF 放到 reports/"`。
 - **数据来源**：行情、财报、期权、做空、内部人来自 Yahoo Finance（可能延迟）；宏观来自 FRED 和美联储官网；每日卖空量来自 FINRA；恐惧贪婪指数来自 CNN 和 alternative.me；加密 K 线来自 Binance、资金费率来自 OKX；新闻来自 Google News 和 Yahoo RSS（只有标题和摘要）；期权历史来自 Massive（可选）。只用已收盘的 K 线。
 - **许可证**：MIT，见 `LICENSE`。

@@ -57,6 +57,7 @@ watch *args:
 [group('2 自主运行')]
 [doc('打开自主运行看板（浏览器）：状态、下次运行、等待复查、最近触发')]
 dashboard:
+    @bun scripts/calendar.ts --if-stale 6 || echo "（日历这次没有更新，用上次的）"
     @bun scripts/dashboard.ts --open
 
 # SwiftBar menu-bar icon (brew install --cask swiftbar first)

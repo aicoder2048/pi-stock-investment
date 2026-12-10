@@ -147,7 +147,7 @@ class Report:
 
     def __init__(self, path, title, subtitle=None, meta=None,
                  classification="内部资料", footer=None, header_title=None,
-                 pagesize="a4"):
+                 pagesize="a4", logo=None):
         """pagesize: "a4"（默认）或 "letter"（US Letter，用于美国打印）。
         两种纸张正文宽度都固定 180mm，Letter 只是左右边距加宽，所以表格列宽不用改。"""
         ps = str(pagesize).lower()
@@ -159,6 +159,7 @@ class Report:
         self.classification = classification
         self.footer = footer or (meta or "")
         self.header_title = header_title or title
+        self.logo = logo  # optional PNG drawn left of the header title
         self.S = []
         self.S.append(HRFlowable(width="100%", thickness=2.6, color=NAVY,
                                  spaceBefore=0, spaceAfter=7))
@@ -302,7 +303,12 @@ class Report:
             canv.saveState()
             canv.setFillColor(GRAY); canv.setStrokeColor(HAIR); canv.setLineWidth(0.5)
             canv.setFont("FinSans", 7.5)
-            canv.drawString(side, h - 11 * mm, self.header_title)
+            tx = side
+            if self.logo:
+                s = 4.2 * mm
+                canv.drawImage(self.logo, side, h - 11.9 * mm, s, s, mask="auto")
+                tx = side + s + 1.8 * mm
+            canv.drawString(tx, h - 11 * mm, self.header_title)
             canv.drawRightString(w - side, h - 11 * mm, self.classification)
             canv.line(side, h - 12.6 * mm, w - side, h - 12.6 * mm)
             canv.line(side, 13 * mm, w - side, 13 * mm)

@@ -10,11 +10,14 @@
  * this Mac (reports/ is not in git) and reloads itself every 5 minutes.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, loadJournal, type Condition, type Entry } from "../extensions/journal";
 import { dataDir, parseCsv, ROOT } from "../extensions/market-data";
 import { fromEastern, JOBS, label, logDir, type Job } from "./schedule";
+import { loadCalendar, type CalEvent } from "./calendar";
+import { renderHtml } from "./dashboard-page";
+export { renderHtml };
 import { eastern } from "./watch";
 
 // ============================================================================
@@ -48,7 +51,23 @@ export interface WatchEvent {
   id?: number;
   symbol?: string;
   detail?: string;
+  hit?: { date: string; trigger: string; label?: string; closes?: Record<string, number> };
+  open?: number;
+  hits?: number[];
 }
+
+/** One thing the system did on its own (or that the user asked for), for the duty log. */
+export interface Activity {
+  at: string;
+  kind: "check" | "trigger" | "decision" | "brief" | "failed" | "deferred";
+  auto: boolean; // done by the system, not asked for in a chat
+  title: string;
+  detail?: string;
+  report?: string;
+  chain?: boolean; // follows from the entry before it (a trigger → its decision)
+}
+
+export interface Week { checks: number; triggers: number; decisions: number; briefs: number; failures: number }
 
 export interface Status {
   generated: string;
@@ -61,6 +80,10 @@ export interface Status {
   closed: Entry[];
   events: WatchEvent[];
   macro: string[]; // table rows from the latest brief
+  activity: Activity[]; // newest first
+  calendar?: CalEvent[]; // macro events, earnings and ex-dividend dates (data/calendar.json)
+  calendarFetched?: string;
+  week: Week;
   briefDate?: string;
   lastCheck?: string;
 }
@@ -156,11 +179,54 @@ export function readEvents(text: string): WatchEvent[] {
       try {
         const r = JSON.parse(l);
         const detail = r.hit ? `${r.hit.date} ${r.hit.trigger}` : r.event === "check" ? `${r.open} 条等待，${r.hits?.length ? `触发 ${r.hits.map((i: number) => `#${i}`).join("、")}` : "没有触发"}` : undefined;
-        return [{ at: r.at, event: r.event, id: r.id, symbol: r.symbol, detail }];
+        return [{ at: r.at, event: r.event, id: r.id, symbol: r.symbol, detail, hit: r.hit, open: r.open, hits: r.hits }];
       } catch {
         return [];
       }
     });
+}
+
+const AUTO = "【无人值守复查】";
+const minutes = (a: string, b: string) => {
+  const s = Math.round((Date.parse(b) - Date.parse(a)) / 1000);
+  return s < 90 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
+};
+
+/** The duty log: checks, triggers, the decisions they produced, briefs. Newest first. */
+export function buildActivity(journal: Entry[], events: WatchEvent[], briefs: { at: string; items: number }[]): Activity[] {
+  const out: Activity[] = [];
+  for (const e of events) {
+    if (e.event === "check")
+      out.push({ at: e.at, kind: "check", auto: true, title: `收盘后检查：看了 ${e.open ?? 0} 条决议的复查条件`, detail: e.hits?.length ? `${e.hits.map((i) => `#${i}`).join("、")} 的条件成立了` : "都没有触发，继续盯着" });
+    else if (e.event === "review") {
+      const px = e.hit?.closes ? Object.entries(e.hit.closes).map(([k, v]) => `${k} 收盘 ${v}`).join("，") : "";
+      out.push({ at: e.at, kind: "trigger", auto: true, title: `发现 ${e.hit?.trigger ?? e.symbol}，自己召集投委会`, detail: [px && `${e.hit?.date} ${px}`, e.hit?.label && `决议 #${e.id} 的复查条件：${e.hit.label}`].filter(Boolean).join("；") });
+    } else if (e.event === "review-failed") out.push({ at: e.at, kind: "failed", auto: true, title: `#${e.id} ${e.symbol} 的复查没有开完`, detail: "台账已退回等待，下次收盘后检查会再试" });
+    else if (e.event === "deferred") out.push({ at: e.at, kind: "deferred", auto: true, title: `#${e.id} ${e.symbol} 触发了，但今天开会次数到上限`, detail: "顺延到下一个交易日" });
+  }
+  for (const d of journal) {
+    if (d.question.startsWith("【测试")) continue;
+    const auto = d.question.startsWith(AUTO);
+    const trig = out.find((a) => a.kind === "trigger" && a.title.includes(d.symbol) && Date.parse(a.at) <= Date.parse(d.created) && Date.parse(d.created) - Date.parse(a.at) < 3600_000);
+    const model = d.model ? d.model.split("/")[0].replace("openai-codex", "Codex").replace("ollama", "本地模型").replace("deepseek", "DeepSeek") : "";
+    out.push({
+      at: d.created,
+      kind: "decision",
+      auto,
+      chain: !!trig,
+      title: `投委会给出决议 #${d.id} ${d.symbol}：${d.recommendation ?? "—"}`,
+      detail: [trig ? `开会用了 ${minutes(trig.at, d.created)}` : auto ? "无人值守复查" : "你在对话里问的", model && `模型 ${model}`, d.triggers.length ? `留下 ${d.triggers.length} 个复查条件，接着盯` : "没有留下复查条件"].filter(Boolean).join(" · "),
+      report: d.report,
+    });
+  }
+  for (const b of briefs) out.push({ at: b.at, kind: "brief", auto: true, title: "写好开盘前简报", detail: `${b.items} 个宏观事件，台账里每条决议离触发还有多远` });
+  return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
+export function weekOf(activity: Activity[], now = new Date()): Week {
+  const a = activity.filter((x) => Date.parse(x.at) >= now.getTime() - 7 * DAY);
+  const n = (k: Activity["kind"], auto?: boolean) => a.filter((x) => x.kind === k && (auto === undefined || x.auto === auto)).length;
+  return { checks: n("check"), triggers: n("trigger"), decisions: n("decision", true), briefs: n("brief"), failures: n("failed") };
 }
 
 export function collect(now = new Date()): Status {
@@ -203,6 +269,11 @@ export function collect(now = new Date()): Status {
         .filter((l) => /^\|\s*\d{4}-\d{2}-\d{2}/.test(l))
     : [];
 
+  const briefInfo = briefs.map((f) => {
+    const p = join(briefDir, f);
+    return { at: statSync(p).mtime.toISOString(), items: readFileSync(p, "utf8").split("\n").filter((l) => /^\|\s*\d{4}-\d{2}-\d{2}/.test(l)).length };
+  });
+  const activity = buildActivity(journal, events, briefInfo);
   const a = assess({ jobs, events, lastCheck }, now);
   const headline =
     a.level === "error"
@@ -210,14 +281,15 @@ export function collect(now = new Date()): Status {
       : a.level === "attention"
         ? `最近 3 天触发了 ${a.triggered} 次复查，有新决议`
         : `一切正常 · ${open.length} 条在等待复查`;
-  return { generated: now.toISOString(), level: a.level, headline, problems: a.problems, jobs, open, recent, closed, events: events.slice(-12).reverse(), macro, briefDate, lastCheck };
+  const cal = loadCalendar();
+  return { calendar: cal?.events, calendarFetched: cal?.fetched, generated: now.toISOString(), level: a.level, headline, problems: a.problems, jobs, open, recent, closed, events: events.slice(-12).reverse(), macro, briefDate, lastCheck, activity, week: weekOf(activity, now) };
 }
 
 // ============================================================================
 // Render: HTML
 // ============================================================================
 
-const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const fileUrl = (p?: string) => (p ? `file://${encodeURI(join(ROOT, p))}` : "");
 const when = (d?: Date) =>
   d ? d.toLocaleString("zh-CN", { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "—";
@@ -226,109 +298,147 @@ const ago = (iso?: string, now = Date.now()) => {
   const m = Math.round((now - Date.parse(iso)) / 60_000);
   return m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.round(m / 60)} 小时前` : `${Math.round(m / 1440)} 天前`;
 };
+const until = (d: Date | undefined, now: number) => {
+  if (!d) return "";
+  const m = Math.round((d.getTime() - now) / 60_000);
+  return m < 60 ? `${m} 分钟后` : m < 1440 ? `${Math.round(m / 60)} 小时后` : `${Math.round(m / 1440)} 天后`;
+};
+const signed = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}%`;
 const EVENT_NAME: Record<string, string> = { check: "收盘后检查", review: "触发，召集投委会", "review-failed": "复查没有完成", deferred: "超过每天上限，顺延" };
+const JOB_NAME: Record<string, string> = { "after-close": "收盘后检查", brief: "开盘前简报" };
 
-function lineHtml(l: LineState): string {
-  let meter = "";
-  if (l.holds) meter = `<span class="tag warn">现在已成立 · 要先回到另一侧再跨过来才触发</span>`;
-  else if (l.distancePct !== undefined) {
-    const d = Math.abs(l.distancePct);
-    const fill = Math.max(4, Math.min(100, 100 - d * 5)); // within 0% → full, 20%+ → nearly empty
-    meter = `<span class="meter"><i style="width:${fill.toFixed(0)}%" class="${d < 3 ? "near" : ""}"></i></span><span class="dist">${l.distancePct >= 0 ? "+" : ""}${l.distancePct.toFixed(1)}%（现价 ${l.last?.toFixed(2)}）</span>`;
+/** Shared distance scale for every card: ±SCALE % from the latest close, zero in the middle. */
+export const SCALE = 15;
+export function scaleX(pct: number): { left: number; width: number; clamped: boolean } {
+  const c = Math.max(-SCALE, Math.min(SCALE, pct));
+  const x = 50 + (c / SCALE) * 50; // 0..100 (% of the track)
+  return { left: Math.min(50, x), width: Math.abs(x - 50), clamped: Math.abs(pct) > SCALE };
+}
+
+const ICON = { ok: "✓", attention: "↻", error: "!", warn: "!" } as const;
+const statusMark = (level: "ok" | "attention" | "error" | "warn") => `<span class="mark ${level}" aria-hidden="true">${ICON[level]}</span>`;
+const WEEK = "日一二三四五六";
+const hm = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+const dayName = (d: Date, now: Date) => {
+  const diff = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / DAY);
+  return diff === 0 ? "今天" : diff === 1 ? "明天" : diff < 7 ? `周${WEEK[d.getDay()]}` : `${d.getMonth() + 1}/${d.getDate()}`;
+};
+/** Calendar days from now to a moment, counted on the local calendar (tomorrow 05:30 is 1). */
+const localDays = (t: Date, now: Date) => Math.round((new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / DAY);
+const daysText = (n: number) => (n <= 0 ? "今天" : n === 1 ? "明天" : `${n} 天后`);
+
+type Open = Status["open"][number];
+
+/** One decision summed up in a row: its nearest live price line and its next date review. */
+export function summary(e: Open) {
+  const live = e.lines.filter((l) => l.distancePct !== undefined && !l.holds && l.kind !== "date");
+  const nearest = [...live].sort((a, b) => Math.abs(a.distancePct!) - Math.abs(b.distancePct!))[0];
+  const nextDate = e.lines.filter((l) => l.kind !== "price" && l.daysLeft !== undefined && l.daysLeft >= 0).sort((a, b) => a.daysLeft! - b.daysLeft!)[0];
+  return { nearest, nextDate, holds: e.lines.filter((l) => l.holds && l.kind !== "date").length };
+}
+
+interface AgendaItem { date: Date; time: string; title: string; kind: "job" | "review" | "macro" | "earnings" | "dividend"; past?: boolean; level?: string; note?: string; symbol?: string }
+
+/** The next week: scheduled runs, date reviews and macro events, one line each. */
+/** A US Eastern date and minutes after midnight → the moment, whatever the local time zone (handles daylight saving). */
+export function etTime(date: string, minutes: number): Date {
+  const [y, m, d] = date.split("-").map(Number);
+  const noon = new Date(Date.UTC(y, m - 1, d, 12));
+  const etHour = Number(noon.toLocaleString("en-US", { timeZone: "America/New_York", hour: "2-digit", hour12: false }));
+  return new Date(Date.UTC(y, m - 1, d, 0, minutes) + (12 - etHour) * 3600_000);
+}
+
+/** Its own next actions and the market's dates, in time order. `days` ahead, plus (withPast) calendar events of the last 3 days. */
+export function agenda(s: Status, days = 8, limit = 8, withPast = false): AgendaItem[] {
+  const now = new Date(s.generated);
+  const day0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const items: AgendaItem[] = [];
+  for (const j of s.jobs) if (j.next) items.push({ date: j.next, time: hm(j.next), title: JOB_NAME[j.name] ?? j.name, kind: "job" });
+  for (const e of s.open)
+    for (const l of e.lines)
+      if (l.kind !== "price" && l.daysLeft !== undefined && l.daysLeft >= 0)
+        items.push({ date: new Date(day0.getFullYear(), day0.getMonth(), day0.getDate() + l.daysLeft, 16, 0), time: "收盘后", title: `${e.symbol} 复查`, kind: "review" });
+  for (const c of s.calendar ?? []) {
+    const d = etTime(c.date, c.at ?? 9 * 60);
+    const past = d < now;
+    if (!past || (withPast && now.getTime() - d.getTime() < 3 * DAY))
+      items.push({ date: d, time: c.at !== undefined ? hm(d) : "", title: c.kind === "macro" ? c.title.replace(/（.*?）/g, "") : c.title + (c.estimate ? "（预估）" : ""), kind: c.kind, past, level: c.level, note: c.time ?? (c.kind === "earnings" ? "具体时间未定" : undefined), symbol: c.symbol });
   }
-  if (l.kind !== "price" && l.daysLeft !== undefined && !l.holds)
-    meter += `<span class="tag">${l.daysLeft <= 0 ? "今天收盘后" : l.daysLeft === 1 ? "明天收盘后" : `还有 ${l.daysLeft} 天`}</span>`;
-  return `<li><div class="cond">${esc(l.text)}${l.label ? `<span class="muted"> · ${esc(l.label)}</span>` : ""}</div><div class="bar">${meter}</div></li>`;
+  for (const r of s.calendar ? [] : s.macro) {
+    const [date, , ev] = r.split("|").slice(1, -1).map((c) => c.trim().replace(/\*\*/g, ""));
+    const m = date?.match(/(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) continue;
+    const d = new Date(+m[1], +m[2] - 1, +m[3], 9, 0);
+    if (d >= now) items.push({ date: d, time: "", title: ev.replace(/（.*?）/g, ""), kind: "macro" }); // today's already-past events drop off
+  }
+  const horizon = day0.getTime() + days * DAY;
+  return items.filter((a) => a.date.getTime() < horizon && (a.past || a.date.getTime() >= day0.getTime())).sort((a, b) => a.date.getTime() - b.date.getTime()).slice(0, limit);
 }
 
-export function renderHtml(s: Status): string {
-  const now = Date.parse(s.generated);
-  const jobs = s.jobs
-    .map(
-      (j) => `<div class="job"><div class="k">${j.name === "after-close" ? "收盘后检查" : "开盘前简报"}</div>
-      <div class="v">${j.installed ? (j.running ? '<span class="dot run"></span>正在运行' : `下次 ${esc(when(j.next))}`) : '<span class="dot bad"></span>没有安装'}</div>
-      <div class="muted">每个交易日 ${j.local} · 已运行 ${j.runs} 次${j.lastExit ? ` · 上次${j.lastExit === "0" ? "正常" : `退出码 ${j.lastExit}`}` : ""} · <a href="${fileUrl(relative(ROOT, join(logDir(), `${j.name}.log`)))}">日志</a></div></div>`,
-    )
-    .join("");
-  const attention = [
-    ...s.problems.map((p) => `<li class="bad">${esc(p)}</li>`),
-    ...s.recent.map(
-      ({ trigger: t, result: r }) =>
-        `<li><b>${esc(t.symbol)} 触发了复查</b>（#${t.id}）：${esc(t.note)} <span class="muted">${esc(ago(t.updated ?? t.created, now))}</span><br>` +
-        (r ? `→ 新决议 #${r.id}：<b>${esc(r.recommendation ?? "")}</b>${r.report ? ` · <a href="${fileUrl(r.report)}">PDF</a>` : ""}` : `<span class="muted">→ 还没有新决议（复查可能失败，会自动重试）</span>`) +
-        `</li>`,
-    ),
-  ];
-  const cards = s.open
-    .map(
-      (e) => `<div class="card"><div class="ch"><span class="sym">${esc(e.symbol)}</span><span class="rec">${esc(e.recommendation ?? "—")}</span><span class="muted">#${e.id} · ${esc(eastern(e.created).date)} 决议 · ${esc(e.expires)} 到期${e.lastClose ? ` · 最新收盘 ${e.lastClose.c.toFixed(2)}（${e.lastClose.date}）` : ""}</span>${e.report ? `<a class="pdf" href="${fileUrl(e.report)}">PDF</a>` : ""}</div>
-      <ul class="lines">${e.lines.map(lineHtml).join("")}</ul>${e.unparsed.length ? `<div class="muted">需要人工判断：${e.unparsed.map(esc).join("；")}</div>` : ""}</div>`,
-    )
-    .join("");
-  const events = s.events
-    .map((e) => `<tr><td class="muted">${esc(new Date(e.at).toLocaleString("zh-CN", { hour12: false }))}</td><td>${esc(EVENT_NAME[e.event] ?? e.event)}</td><td>${e.id ? `#${e.id} ${esc(e.symbol)} · ` : ""}${esc(e.detail ?? "")}</td></tr>`)
-    .join("");
-  const macro = s.macro.map((r) => `<tr>${r.split("|").slice(1, -1).map((c) => `<td>${esc(c.trim().replace(/\*\*/g, ""))}</td>`).join("")}</tr>`).join("");
-  const STATUS_NAME: Record<string, string> = { triggered: "已触发", expired: "已过期", superseded: "被取代", closed: "手动关闭" };
-  const closed = s.closed
-    .map((e) => `<tr><td>#${e.id} ${esc(e.symbol)}</td><td>${esc(e.recommendation ?? "")}</td><td>${esc(eastern(e.created).date)}</td><td>${esc(STATUS_NAME[e.status] ?? e.status)}</td><td class="muted">${esc(e.note ?? "")}</td><td>${e.report ? `<a href="${fileUrl(e.report)}">PDF</a>` : ""}</td></tr>`)
-    .join("");
-
-  return `<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="300">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>投委会 · 自主运行看板</title>
-<style>
-:root{--bg:#F6F8FA;--card:#fff;--ink:#1F2328;--muted:#6E7781;--line:#D0D7DE;--blue:#0B5CAB;--green:#1A7F6B;--amber:#B7791F;--red:#CF222E;--soft:#EEF1F4}
-@media (prefers-color-scheme:dark){:root{--bg:#0D1117;--card:#161B22;--ink:#E6EDF3;--muted:#8B949E;--line:#30363D;--blue:#58A6FF;--green:#3FB950;--amber:#D29922;--red:#F85149;--soft:#21262D}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,"PingFang SC","Helvetica Neue",sans-serif}
-main{max-width:1040px;margin:0 auto;padding:24px 20px 48px}h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 10px;color:var(--muted);font-weight:600}
-a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}.muted{color:var(--muted);font-size:12.5px}
-.status{display:flex;align-items:center;gap:12px;padding:16px 18px;border-radius:10px;background:var(--card);border:1px solid var(--line);border-left:6px solid var(--green)}
-.status.attention{border-left-color:var(--amber)}.status.error{border-left-color:var(--red)}.status .h{font-size:17px;font-weight:600}
-.jobs{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.job{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}.job .k{color:var(--muted);font-size:12.5px}.job .v{font-size:16px;font-weight:600;margin:2px 0}
-.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}.dot.run{background:var(--blue)}.dot.bad{background:var(--red)}
-ul.attn{margin:0;padding:0;list-style:none}ul.attn li{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 12px;margin-bottom:8px}ul.attn li.bad{border-color:var(--red)}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:12px}.ch{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px}
-.sym{font-size:18px;font-weight:700}.rec{background:var(--soft);border-radius:6px;padding:1px 8px;font-weight:600}.pdf{margin-left:auto}
-ul.lines{list-style:none;padding:0;margin:10px 0 0}ul.lines li{display:grid;grid-template-columns:minmax(240px,1fr) minmax(260px,1fr);gap:12px;padding:6px 0;border-top:1px dashed var(--line);align-items:center}
-.meter{display:inline-block;width:120px;height:8px;background:var(--soft);border-radius:4px;overflow:hidden;vertical-align:middle;margin-right:8px}.meter i{display:block;height:100%;background:var(--blue);border-radius:4px}.meter i.near{background:var(--amber)}
-.dist{font-variant-numeric:tabular-nums}.tag{display:inline-block;font-size:12px;border:1px solid var(--line);border-radius:10px;padding:0 8px;margin-left:6px}.tag.warn{border-color:var(--amber);color:var(--amber);margin-left:0}
-table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}td{padding:7px 10px;border-top:1px solid var(--line);vertical-align:top}tr:first-child td{border-top:0}
-details summary{cursor:pointer;color:var(--muted);margin:24px 0 10px}.empty{color:var(--muted);padding:6px 2px}
-@media (max-width:720px){.jobs{grid-template-columns:1fr}ul.lines li{grid-template-columns:1fr}}
-</style></head><body><main>
-<h1>投委会 · 自主运行看板</h1>
-<div class="muted">更新于 ${esc(new Date(now).toLocaleString("zh-CN", { hour12: false }))} · 上次收盘后检查 ${esc(ago(s.lastCheck, now))} · 页面每 5 分钟自动重新载入；要立刻更新数据运行 <code>just dashboard</code></div>
-
-<div class="status ${s.level}" style="margin-top:16px"><div class="h">${s.level === "ok" ? "✓ " : s.level === "attention" ? "● " : "! "}${esc(s.headline)}</div></div>
-<div class="jobs">${jobs}</div>
-
-<h2>需要你注意的</h2>
-${attention.length ? `<ul class="attn">${attention.join("")}</ul>` : '<div class="empty">没有。系统在安静地盯着，有触发会通知你。</div>'}
-
-<h2>等待复查（${s.open.length}）</h2>
-${cards || '<div class="empty">没有等待中的事项。对一只股票跑一次 just review 代码，它的决议就会进来。</div>'}
-
-<h2>宏观事件（${esc(s.briefDate ?? "还没有简报")}）</h2>
-${macro ? `<table>${macro}</table>` : '<div class="empty">没有。</div>'}
-
-<h2>最近的运行</h2>
-${events ? `<table>${events}</table>` : '<div class="empty">还没有运行记录。</div>'}
-
-<details><summary>历史决议（最近 ${s.closed.length} 条）</summary>${closed ? `<table>${closed}</table>` : '<div class="empty">没有。</div>'}</details>
-<p class="muted" style="margin-top:28px">只给建议，从不下单。研究和决策辅助，不是投资建议。</p>
-</main></body></html>
-`;
+export interface Episode {
+  at: string; // when it ended
+  kind: "after-close" | "brief" | "review";
+  title: string;
+  outcome: string;
+  hot: boolean; // something triggered or a decision came out
+  steps: Activity[]; // oldest first
 }
+
+/** Group the duty log into runs: each after-close check with the triggers and decisions inside it; each brief; each standalone review. Newest first. */
+export function episodes(activity: Activity[]): Episode[] {
+  const asc = [...activity].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const used = new Set<Activity>();
+  const out: Episode[] = [];
+  let prev = 0;
+  for (const c of asc.filter((a) => a.kind === "check")) {
+    const end = Date.parse(c.at);
+    const start = Math.max(prev, end - 2 * 3600_000);
+    const inside = asc.filter((a) => a !== c && ["trigger", "failed", "deferred"].includes(a.kind) && Date.parse(a.at) > start && Date.parse(a.at) <= end);
+    const decisions = asc.filter((a) => a.kind === "decision" && a.chain && Date.parse(a.at) > start && Date.parse(a.at) <= end);
+    const steps = [{ ...c, title: c.title.replace(/^收盘后检查：/, "") }, ...[...inside, ...decisions].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))];
+    [c, ...inside, ...decisions].forEach((a) => used.add(a));
+    const t = inside.filter((a) => a.kind === "trigger").length;
+    out.push({ at: c.at, kind: "after-close", title: "收盘后值守", outcome: t ? `触发 ${t} 次 · 出了 ${decisions.length} 份决议` : "没有触发", hot: t > 0, steps });
+    prev = end;
+  }
+  for (const a of asc) {
+    if (used.has(a)) continue;
+    if (a.kind === "brief") out.push({ at: a.at, kind: "brief", title: "开盘前简报", outcome: a.detail?.split("，")[0] ?? "", hot: false, steps: [a] });
+    else if (a.kind === "decision") out.push({ at: a.at, kind: "review", title: a.auto ? "无人值守复查" : "你发起的复查", outcome: a.title.replace(/^投委会给出决议 /, ""), hot: true, steps: [a] });
+    else out.push({ at: a.at, kind: "after-close", title: "收盘后值守", outcome: a.title, hot: a.kind === "trigger", steps: [a] });
+  }
+  return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
+/** A decision's price corridor: the nearest line below and above the last close. */
+export function corridor(e: Open) {
+  const own = e.lines.filter((l) => l.distancePct !== undefined && !l.holds && l.kind !== "date" && l.text.startsWith(e.symbol));
+  const below = own.filter((l) => l.distancePct! < 0).sort((a, b) => b.distancePct! - a.distancePct!)[0];
+  const above = own.filter((l) => l.distancePct! > 0).sort((a, b) => a.distancePct! - b.distancePct!)[0];
+  const lineValue = (l?: LineState) => (l ? Number(l.text.match(/([\d.]+)\s*$/)?.[1] ?? NaN) : undefined);
+  return { below, above, lo: lineValue(below), hi: lineValue(above) };
+}
+
 
 // ============================================================================
 // Render: SwiftBar menu
 // ============================================================================
 
+/** assets/logo/menubar@2x.png as base64, or undefined when the file is missing (the menu falls back to a symbol). */
+function menubarLogo(): string | undefined {
+  try {
+    return readFileSync(join(ROOT, "assets/logo/menubar@2x.png")).toString("base64");
+  } catch {
+    return undefined;
+  }
+}
+
 export function renderMenu(s: Status, htmlPath: string, bun: string): string {
   const color = s.level === "ok" ? "#1A7F6B" : s.level === "attention" ? "#B7791F" : "#CF222E";
   const icon = s.level === "ok" ? "checkmark.seal" : s.level === "attention" ? "bell.badge" : "exclamationmark.triangle";
-  const out = [`${s.open.length} | sfimage=${icon} sfcolor=${color}`, "---", `${s.headline} | color=${color}`];
+  // All well: the 圆桌派 logo as a template image (follows the menu bar's light/dark). Something for you: a coloured alert symbol.
+  const mark = s.level === "ok" ? menubarLogo() : undefined;
+  const out = [mark ? `${s.open.length} | templateImage=${mark}` : `${s.open.length} | sfimage=${icon} sfcolor=${color}`, "---", `${s.headline} | color=${color}`];
   for (const p of s.problems) out.push(`--${p.replace(/\|/g, "/")}`);
   for (const j of s.jobs) out.push(`${j.name === "after-close" ? "收盘后检查" : "开盘前简报"}：${j.installed ? (j.running ? "正在运行" : `下次 ${when(j.next)}`) : "没有安装"} | size=12`);
   out.push("---");

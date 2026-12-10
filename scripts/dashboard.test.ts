@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseConditions, type Entry } from "../extensions/journal";
-import { assess, lineState, nextRun, readEvents, renderHtml, renderMenu, triggeredSince, type JobState, type Status } from "./dashboard";
+import { agenda, assess, buildActivity, corridor, episodes, lineState, nextRun, readEvents, renderHtml, renderMenu, scaleX, summary, triggeredSince, type JobState, type Status } from "./dashboard";
 import { pluginScript } from "./menubar";
 
 const entry = (id: number, symbol: string, block: string, extra: Partial<Entry> = {}): Entry => ({
@@ -64,9 +64,54 @@ test("a triggered item is paired with the decision it produced", () => {
   expect(triggeredSince([t, r, other], Date.parse("2026-12-09T00:00:00Z"))).toEqual([{ trigger: t, result: r }]);
 });
 
+test("duty log: a trigger and the decision it produced are chained; chat questions are marked", () => {
+  const events = [{ at: "2026-12-10T01:33:59Z", event: "review", id: 2, symbol: "SPY", hit: { date: "2026-12-04", trigger: "SPY 收盘低于 730", closes: { SPY: 728.08 } } }];
+  const auto = entry(3, "SPY", "收盘 > 735", { created: "2026-12-10T01:36:26Z", question: "【无人值守复查】SPY 现在应该怎么做？", model: "openai-codex/gpt-6.2-sol" });
+  const asked = entry(4, "ANT", "收盘 > 121", { created: "2026-12-10T02:00:00Z", question: "ANT 能买吗" });
+  const log = buildActivity([auto, asked], events, [{ at: "2026-12-10T13:30:00Z", items: 2 }]);
+  expect(log.map((a) => a.kind)).toEqual(["brief", "decision", "decision", "trigger"]);
+  expect(log[2]).toMatchObject({ chain: true, auto: true });
+  expect(log[2].detail).toContain("开会用了 2 分 27 秒");
+  expect(log[1]).toMatchObject({ auto: false, chain: false });
+  expect(log[3].detail).toContain("SPY 收盘 728.08");
+});
+
+test("runs: a check collects the trigger and decision inside it, in order; other work stands alone", () => {
+  const A = (at: string, kind: any, extra: any = {}) => ({ at, kind, auto: true, title: kind, ...extra });
+  const eps = episodes([
+    A("2026-12-10T01:31:00Z", "decision", { title: "投委会给出决议 #1 NVDA：观望" }),
+    A("2026-12-10T01:33:59Z", "trigger"),
+    A("2026-12-10T01:36:26Z", "decision", { chain: true }),
+    A("2026-12-10T01:37:51Z", "check", { title: "收盘后检查：看了 2 条决议的复查条件" }),
+    A("2026-12-10T01:38:30Z", "brief", { detail: "2 个宏观事件，台账里…" }),
+  ]);
+  expect(eps.map((e) => e.kind)).toEqual(["brief", "after-close", "review"]);
+  expect(eps[1].steps.map((s) => s.kind)).toEqual(["check", "trigger", "decision"]);
+  expect(eps[1]).toMatchObject({ hot: true, outcome: "触发 1 次 · 出了 1 份决议" });
+  expect(eps[2].outcome).toBe("#1 NVDA：观望");
+});
+
+test("corridor: nearest own line below and above, other symbols and held lines left out", () => {
+  const e: any = { symbol: "ANT", lines: [
+    { text: "ANT 收盘高于 121.55", kind: "price", distancePct: 2.6, holds: false },
+    { text: "ANT 收盘高于 130", kind: "price", distancePct: 9.7, holds: false },
+    { text: "ANT 收盘低于 110.48", kind: "price", distancePct: -6.7, holds: false },
+    { text: "ANT 收盘低于 118", kind: "price", distancePct: -0.4, holds: true },
+    { text: "QQQ 收盘低于 500", kind: "price", distancePct: -1, holds: false },
+  ] };
+  expect(corridor(e)).toMatchObject({ lo: 110.48, hi: 121.55 });
+});
+
 test("watch log lines become readable events; bad lines are skipped", () => {
   const ev = readEvents('{"at":"x","event":"check","open":2,"hits":[]}\nnot json\n{"at":"y","event":"review","id":2,"symbol":"SPY","hit":{"date":"2026-12-04","trigger":"SPY 收盘低于 730"}}\n');
   expect(ev.map((e) => e.detail)).toEqual(["2 条等待，没有触发", "2026-12-04 SPY 收盘低于 730"]);
+});
+
+test("one shared distance scale: zero in the middle, far lines clamped at the edge", () => {
+  expect(scaleX(0)).toEqual({ left: 50, width: 0, clamped: false });
+  expect(scaleX(7.5)).toEqual({ left: 50, width: 25, clamped: false });
+  expect(scaleX(-7.5)).toEqual({ left: 25, width: 25, clamped: false });
+  expect(scaleX(-25)).toEqual({ left: 0, width: 50, clamped: true });
 });
 
 describe("rendering", () => {
@@ -74,17 +119,32 @@ describe("rendering", () => {
     generated: "2026-12-10T05:00:00Z", level: "ok", headline: "一切正常 · 1 条在等待复查", problems: [],
     jobs: [{ name: "after-close", what: "", installed: true, running: false, runs: 1, lastExit: "0", local: "13:45", next: new Date(2026, 11, 10, 13, 45) }],
     open: [{ ...entry(5, "ANT", "收盘 > 121.55  # 收复<阻力>"), lines: [{ text: "ANT 收盘高于 121.55", label: "收复<阻力>", kind: "price", last: 118.47, distancePct: 2.6, holds: false }] }],
-    recent: [], closed: [], events: [], macro: [],
+    recent: [], closed: [], events: [], macro: [], activity: [], week: { checks: 0, triggers: 0, decisions: 0, briefs: 0, failures: 0 },
   };
   test("HTML escapes text and shows the item", () => {
-    const h = renderHtml(s);
-    expect(h).toContain("收复&lt;阻力&gt;");
+    const h = renderHtml({ ...s, level: "error", problems: ["任务 <brief> 没有运行"] });
+    expect(h).toContain("&lt;brief&gt;");
     expect(h).toContain("ANT");
-    expect(h).not.toContain("<阻力>");
+    expect(h).not.toContain("<brief>");
+    expect(h).toContain("+2.6%"); // the distance is printed, not only drawn
+  });
+  test("a decision is summed up by its nearest live line and its next date", () => {
+    const e = { ...s.open[0], lines: [
+      { text: "ANT 收盘高于 121.55", kind: "price" as const, last: 118.47, distancePct: 2.6, holds: false },
+      { text: "ANT 收盘低于 110", kind: "price" as const, last: 118.47, distancePct: -7.2, holds: false },
+      { text: "ANT 收盘高于 100", kind: "price" as const, last: 118.47, distancePct: -15.6, holds: true },
+      { text: "到了 2026-12-12", kind: "date" as const, holds: false, daysLeft: 3 },
+    ] };
+    const r = summary(e);
+    expect([r.nearest?.distancePct, r.nextDate?.daysLeft, r.holds]).toEqual([2.6, 3, 1]);
+  });
+  test("agenda: jobs, date reviews and macro events in time order", () => {
+    const withDate = { ...s, open: [{ ...s.open[0], lines: [{ text: "到了 2026-12-11", label: "CPI 后", kind: "date" as const, holds: false, daysLeft: 1 }] }], macro: ["| 2026-12-10（周四） | 约 1 个交易日 | CPI 通胀 | 高 | 8:30 |"] };
+    expect(agenda(withDate).map((a) => a.title)).toEqual(["CPI 通胀", "收盘后检查", "ANT 复查"]);
   });
   test("menu: icon line with the count, one line per item", () => {
     const m = renderMenu(s, "/x/dashboard.html", "/usr/bin/bun").split("\n");
-    expect(m[0]).toBe("1 | sfimage=checkmark.seal sfcolor=#1A7F6B");
+    expect(m[0]).toMatch(/^1 \| templateImage=[A-Za-z0-9+/]+=*$/); // all well: the logo
     expect(m.some((l) => l.startsWith("#5 ANT · 观望 · 价格线 +2.6%"))).toBe(true);
   });
   test("plugin script quotes paths", () => {

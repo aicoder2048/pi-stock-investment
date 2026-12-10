@@ -129,7 +129,8 @@ export async function saveReport(o: { question: string; answer: string; model: s
       "run", "--quiet", "--with", "reportlab", "python", join(ROOT, "skills/finance-report-pdf/scripts/md2pdf.py"), md, out,
       "--title", `${updated ? "投委会决议（更新）" : "投委会决议"}${ticker ? ` · ${ticker}` : ""}`,
       "--meta", `${stamp(o.when)} · ${o.model}`,
-      "--footer", `投资委员会 · ${stamp(o.when)}`,
+      "--footer", `圆桌派 Roundtable Pi · ${stamp(o.when)}`,
+      "--logo", join(ROOT, "assets/logo/roundtable-pi.png"),
     ],
     ROOT,
   );

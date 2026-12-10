@@ -18,6 +18,7 @@ else
   echo "── 2/3 期权成交量：没有配置 Massive Flat Files，跳过"
 fi
 echo "── 3/3 检查决议台账"; just watch || fail=1
+bun scripts/calendar.ts >/dev/null 2>&1 || true    # macro events and earnings dates
 bun scripts/dashboard.ts >/dev/null 2>&1 || true   # refresh reports/dashboard.html
 if [ "$fail" = 1 ] && [ "${COMMITTEE_NOTIFY:-}" != "off" ]; then
   osascript -e 'display notification "有一步没有完成，详情见 logs/schedule/" with title "投委会收盘后任务"' >/dev/null 2>&1
