@@ -16,8 +16,8 @@
  * no notification and no voice when the stance did not change; it is still recorded and logged.
  *
  * Unattended runs use the Codex subscription (openai-codex), never a pay-per-token model.
- * PI_MODEL is ignored on purpose: the justfile always sets it (to the local Ollama model), so it
- * says nothing about what the user wants here. A model alias first, or REVIEW_MODEL=<alias>,
+ * PI_MODEL is ignored on purpose: an interactive default says nothing about what an unattended
+ * run should spend. A model alias first, or REVIEW_MODEL=<alias>,
  * picks another; pi-run refuses anthropic/* models.
  */
 import { spawn, spawnSync } from "node:child_process";

@@ -34,7 +34,7 @@
 
 - **Codex 订阅**（推荐）：`pi auth login openai-codex`，然后 `just pi-pm openai`。
 - **DeepSeek**（按量付费）：`pi auth login deepseek`，然后 `just pi-pm deepseek`。
-- **本地 Ollama**（默认，免费）：默认模型约 37 GB，**建议 64 GB 以上内存的 Apple Silicon Mac**。安装：`ollama pull robit/qwen4-35b-a3b-obliterated && ollama create qwen4-35b-a3b-obliterated-1m -f Modelfile`。内存不够可以换更小的模型：`PI_MODEL=ollama/<模型名> just pi-pm`。
+- **本地 Ollama**（免费）：`just pi-pm ollama`。本地模型约 37 GB，**建议 64 GB 以上内存的 Apple Silicon Mac**。安装：`ollama pull robit/qwen4-35b-a3b-obliterated && ollama create qwen4-35b-a3b-obliterated-1m -f Modelfile`。内存不够可以换更小的模型：`PI_MODEL=ollama/<模型名> just pi-pm`。
 
 然后：
 
@@ -91,10 +91,11 @@ just pi-pm openai      # 打开投委会（Codex）；不写模型就用本地 O
 
 ### 换模型
 
-第一个参数选模型，专家自动跟 PM 用同一个模型（每个专家配方也能这样用）：
+不给模型时用 pi 自己的默认模型（`~/.pi/agent/settings.json` 的 `defaultProvider`/`defaultModel`，即 pi 登录的那个）。第一个参数选模型，专家自动跟 PM 用同一个模型（每个专家配方也能这样用）：
 
 ```bash
-just pi-pm                     # 本地 Ollama（默认，免费，数据不出 Mac）
+just pi-pm                     # pi 的默认模型
+just pi-pm ollama              # 本地 Ollama（免费，数据不出 Mac）
 just pi-pm openai              # Codex 订阅（质量最好），专家同时运行
 just pi-pm deepseek            # 按量付费
 PI_MODEL=openai-codex/gpt-6.2-astra just pi-pm   # 其他模型写全名
@@ -253,7 +254,7 @@ just brief                # 现在生成一份今日简报
 所有命令都在项目目录里用 `just` 运行。**直接敲 `just` 会按下面的分组列出全部命令和一句话说明。**
 
 两个通用规则：
-- **选模型**：凡是会用到大模型的命令，第一个参数可以写 `ollama`（默认）、`openai`（Codex 订阅）或 `deepseek`，例如 `just pi-pm openai`、`just pi-ta openai -p "…"`。`just review` 例外，它默认用 Codex。
+- **选模型**：凡是会用到大模型的命令，第一个参数可以写 `ollama`、`openai`（Codex 订阅）或 `deepseek`，不写就用 pi 的默认模型，例如 `just pi-pm openai`、`just pi-ta openai -p "…"`。`just review` 例外，它默认用 Codex。
 - **一次性提问**：加 `-p "问题"`，不进界面，答完就退出。
 
 | 分组 | 命令 | 作用 |

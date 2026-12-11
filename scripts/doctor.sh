@@ -17,9 +17,10 @@ warn() { echo "⚠️  $1"; }
 bad()  { echo "❌ $1"; need=1; }
 
 echo "项目：$ROOT"
-USING=${PI_MODEL:-ollama/$MODEL}
-echo "默认模型：ollama/${MODEL:-?}（底座 ${BASE:-?}）"
-echo "本次使用：${USING}（换模型：just pi-pm openai 或 just pi-pm deepseek）"
+PI_DEFAULT=$(sed -n 's/.*"defaultProvider": *"\([^"]*\)".*/\1/p' "$HOME/.pi/agent/settings.json" 2>/dev/null)/$(sed -n 's/.*"defaultModel": *"\([^"]*\)".*/\1/p' "$HOME/.pi/agent/settings.json" 2>/dev/null)
+USING=${PI_MODEL:-$PI_DEFAULT}
+echo "默认模型：pi 的默认模型 ${PI_DEFAULT}（本地 Ollama：ollama/${MODEL:-?}，底座 ${BASE:-?}）"
+echo "本次使用：${USING}（换模型：just pi-pm openai / deepseek / ollama）"
 echo
 
 command -v pi   >/dev/null && ok "pi $(pi --version 2>/dev/null)" || bad "没有 pi → npm i -g @earendil-works/pi-coding-agent"

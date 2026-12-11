@@ -285,7 +285,7 @@ export async function convene(
     onEvent?: (e: CommitteeEvent) => void;
     checkOllama?: boolean;
     logDir?: string;
-    /** "provider/id" the workers should use; undefined = the recipe's default (PI_MODEL). */
+    /** "provider/id" the workers should use; undefined = the recipe's default (PI_MODEL, else pi's own default). */
     model?: string;
     /** How many experts may run at once (default 1). */
     concurrency?: number;
@@ -297,7 +297,7 @@ export async function convene(
     if (!t.request?.trim()) throw new Error(`给 ${t.expert} 的任务书是空的`);
   }
   if (opts.model?.includes("anthropic/")) throw new Error(`不使用 anthropic/* 模型（在 pi 里按 Anthropic API 计费）：${opts.model}`);
-  const usesOllama = !opts.model || opts.model.startsWith("ollama/");
+  const usesOllama = !!opts.model?.startsWith("ollama/");
   if (usesOllama && opts.checkOllama !== false && !(await ollamaUp(opts.signal)))
     throw new Error("Ollama 没在运行，专家无法工作。请用户先启动 Ollama（ollama serve 或打开 Ollama.app）。");
 

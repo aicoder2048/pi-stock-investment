@@ -4,14 +4,15 @@ set dotenv-load
 
 ollama_model := "qwen4-35b-a3b-obliterated-1m:latest"
 
-# Model for the PM and every expert (they inherit it). Default: the local Ollama model.
+# Model for the PM and every expert (they inherit it). Default: pi's own default model
+# (defaultProvider/defaultModel in ~/.pi/agent/settings.json, i.e. what pi is logged into).
 # Pick another with a short name as the first argument:
 #   just pi-pm deepseek            → deepseek/deepseek-flash（按量付费）
 #   just pi-pm openai              → openai-codex/gpt-6.2-sol（Codex 订阅）
-#   just pi-pm ollama              → 本地模型（默认，可省略）
+#   just pi-pm ollama              → 本地模型
 # Any other model: PI_MODEL=provider/id just pi-pm
 # Ollama: experts run one at a time. Cloud models: up to 4 at once (COMMITTEE_CONCURRENCY overrides).
-export PI_MODEL := env("PI_MODEL", "ollama/" + ollama_model)
+export PI_MODEL := env("PI_MODEL", "")
 
 # `just` alone: this menu, by group
 [private]
@@ -191,7 +192,7 @@ test:
 pdf *args:
     @just pi-run "$@" --skill skills/finance-report-pdf
 
-# Run pi; an optional first argument ollama | deepseek | openai picks the model, the rest goes to pi
+# Run pi; an optional first argument ollama | deepseek | openai picks the model (default: pi's own), the rest goes to pi
 [group('5 维护')]
 [doc('直接运行 pi（其他命令都通过它），第一个参数可选模型')]
 pi-run *args:
@@ -204,6 +205,11 @@ pi-run *args:
     esac
     case "$PI_MODEL" in *anthropic/*) echo "⛔ 不使用 anthropic/* 模型（在 pi 里按 Anthropic API 计费）：$PI_MODEL" >&2; exit 1;; esac
     case "$PI_MODEL" in ollama/*) curl -sf http://localhost:11434/api/version >/dev/null || { echo "Ollama 没在运行：先 'ollama serve' 或打开 Ollama.app" >&2; exit 1; };; esac
+    # No model given: pi uses its own default. Refuse it too when that default is anthropic.
+    if [ -z "$PI_MODEL" ] && grep -q '"defaultProvider": *"anthropic"' "$HOME/.pi/agent/settings.json" 2>/dev/null; then
+      echo "⛔ pi 的默认模型是 anthropic/*（按 Anthropic API 计费）：用 just pi-pm openai 或改 ~/.pi/agent/settings.json" >&2; exit 1
+    fi
     export PI_MODEL
     # --no-context-files: keep any AGENTS.md / CLAUDE.md out of the committee processes
-    exec pi --model "$PI_MODEL" --no-context-files "$@"
+    if [ -n "$PI_MODEL" ]; then exec pi --model "$PI_MODEL" --no-context-files "$@"; fi
+    exec pi --no-context-files "$@"

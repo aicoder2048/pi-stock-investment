@@ -11,7 +11,7 @@ describe("arguments", () => {
       context: "跌破 128",
     });
   });
-  test("PI_MODEL is ignored (the justfile always sets it to Ollama); REVIEW_MODEL picks an alias", () => {
+  test("PI_MODEL is ignored (unattended runs pick their own model); REVIEW_MODEL picks an alias", () => {
     expect(parseArgs(["NVDA"], { PI_MODEL: "ollama/qwen" }).model).toBe("openai");
     expect(parseArgs(["NVDA"], { REVIEW_MODEL: "deepseek" }).model).toBe("deepseek");
     expect(() => parseArgs(["NVDA"], { REVIEW_MODEL: "anthropic/claude" })).toThrow(/REVIEW_MODEL/);
