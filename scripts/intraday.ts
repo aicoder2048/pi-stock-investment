@@ -16,7 +16,7 @@
  *
  * A line counts only if the previous close was on the other side (as after the close: a line
  * fires when it turns true). Crypto decisions are left to the after-close check. No language
- * model here; the review runs on the Codex subscription like every unattended review.
+ * model here; the review runs on pi's default model like every review.
  * Logged in journal/watch-log.jsonl; state of the day in journal/intraday-state.json.
  */
 import { spawn, spawnSync } from "node:child_process";

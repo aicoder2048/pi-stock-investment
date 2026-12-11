@@ -35,7 +35,7 @@
 
 - **Codex 订阅**（推荐，最省事）：`pi auth login openai-codex`。
 - **DeepSeek**（按量付费）：`pi auth login deepseek`。
-- **本地 Ollama**（免费）：默认模型约 37 GB，建议 64 GB 以上内存的 Apple Silicon Mac；按 `just doctor` 的提示下载。内存不够可以换更小的模型。
+- **本地 Ollama**（免费）：本地模型约 37 GB，建议 64 GB 以上内存的 Apple Silicon Mac；按 `just doctor` 的提示下载。内存不够可以换更小的模型。
 
 语音、通知和定时任务只支持 macOS，其他功能在 Linux 上也能用。
 
@@ -133,10 +133,11 @@ flowchart TB
 
 ## 选模型
 
-第一个参数选模型，专家自动跟 PM 使用同一个模型：
+不写模型就用 pi 的默认模型（`~/.pi/agent/settings.json` 里的 `defaultProvider` / `defaultModel`）。第一个参数选模型，专家自动跟 PM 使用同一个模型：
 
 ```bash
-just pi-pm                # 本地 Ollama（默认）：免费，数据不出 Mac
+just pi-pm                # pi 的默认模型
+just pi-pm ollama         # 本地 Ollama：免费，数据不出 Mac
 just pi-pm openai         # Codex 订阅：质量最好，专家同时运行
 just pi-pm deepseek       # DeepSeek：按量付费
 ```
@@ -192,7 +193,7 @@ just review ollama NVDA                        # 换成本地模型
 
 和对话模式的区别：
 
-- **默认用 Codex 订阅**，不跟随对话模式的默认模型。
+- **默认用 pi 的默认模型**，和对话模式一样。
 - **PM 不会反问**，因为没有人回答。缺的信息按默认处理，并在决议里写明：没有 `portfolio.json` 就按 10 万美元空仓、单笔风险 1%。
 - **结果**：终端打印决议，`reports/` 存 PDF，弹出 macOS 通知并播报，同时记进台账。
 - **用时**：Codex 约 2–5 分钟，本地 Ollama 约 7 分钟。
@@ -320,7 +321,7 @@ just schedule uninstall   # 卸载
 | 项目 | 说明 |
 |---|---|
 | 不下单 | 系统只出建议，没有任何交易接口 |
-| 只用订阅 | 自动运行固定用 Codex 订阅，不会换成按量计费的模型 |
+| 跟随 pi 的默认模型 | 自动运行用 pi 的默认模型（目前是 Codex 订阅），拒绝 `anthropic/*`；把默认改成按量计费的模型，自动运行也会按量计费 |
 | 随时暂停 | 在 `.env` 里写 `COMMITTEE_WATCH=off`，或 `just schedule uninstall` |
 | 失败可重试 | 自动开会失败时，台账那一条恢复"等待"，下次再试 |
 | 日志 | `logs/schedule/` 和 `journal/watch-log.jsonl` |

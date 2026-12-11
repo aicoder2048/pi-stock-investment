@@ -1,7 +1,7 @@
 /**
  * review.ts — run the investment committee without the UI: one question in, a decision out.
  *
- *   just review NVDA                       default question, Codex subscription
+ *   just review NVDA                       default question, pi's own default model
  *   just review NVDA AAPL                  one committee per symbol, one after another
  *   just review ollama NVDA                another model alias (ollama | deepseek | openai)
  *   just review NVDA -q "财报前要不要减仓？"  your own question
@@ -15,10 +15,9 @@
  * what changed against the symbol's previous decision. --quiet-if-same (used by the watcher):
  * no notification and no voice when the stance did not change; it is still recorded and logged.
  *
- * Unattended runs use the Codex subscription (openai-codex), never a pay-per-token model.
- * PI_MODEL is ignored on purpose: an interactive default says nothing about what an unattended
- * run should spend. A model alias first, or REVIEW_MODEL=<alias>,
- * picks another; pi-run refuses anthropic/* models.
+ * Model: pi's own default (~/.pi/agent/settings.json), like every other recipe. A model alias
+ * first, or REVIEW_MODEL=<alias>, picks another; pi-run refuses anthropic/* models, pi's default
+ * included. Unattended runs (schedule, watch, intraday) spend whatever that default costs.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -38,7 +37,7 @@ const TIMEOUT_MS = Number(process.env.REVIEW_TIMEOUT_S ?? 1800) * 1000;
 // ============================================================================
 
 export interface ReviewArgs {
-  model: string; // a pi-run alias
+  model: string; // a pi-run alias; "" = pi's own default
   symbols: string[];
   question?: string;
   context?: string;
@@ -48,8 +47,8 @@ export interface ReviewArgs {
 
 export function parseArgs(argv: string[], env = process.env): ReviewArgs {
   const a = [...argv];
-  let model = env.REVIEW_MODEL || "openai";
-  if (!ALIASES.includes(model)) throw new Error(`REVIEW_MODEL 只能是 ${ALIASES.join(" / ")}，现在是 ${model}`);
+  let model = env.REVIEW_MODEL || "";
+  if (model && !ALIASES.includes(model)) throw new Error(`REVIEW_MODEL 只能是 ${ALIASES.join(" / ")}，现在是 ${model}`);
   if (ALIASES.includes(a[0])) model = a.shift()!;
   const symbols: string[] = [];
   let question: string | undefined;
@@ -117,7 +116,7 @@ export function readEvents(stdout: string): Omit<RunResult, "report"> {
 // ============================================================================
 
 function runCommittee(args: ReviewArgs, symbol: string): Promise<RunResult & { code: number; stderr: string }> {
-  const piArgs = ["pi-pm", args.model, "--no-session", "--mode", "json", "-p", buildPrompt(symbol, args.question, args.context, args.intraday)];
+  const piArgs = ["pi-pm", ...(args.model ? [args.model] : []), "--no-session", "--mode", "json", "-p", buildPrompt(symbol, args.question, args.context, args.intraday)];
   return new Promise((done) => {
     // COMMITTEE_SESSION=intraday: report.ts files the PDF under reports/intraday/
     const env = args.intraday ? { ...process.env, COMMITTEE_SESSION: "intraday" } : process.env;
@@ -164,7 +163,7 @@ if (import.meta.main) {
     const t0 = Date.now();
     const latest = (): Entry | undefined => loadJournal().filter((e) => e.symbol === symbol).at(-1);
     const before = latest();
-    console.log(`\n━━ 投委会复查：${symbol}（模型 ${args.model}，开始于 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}）`);
+    console.log(`\n━━ 投委会复查：${symbol}（模型 ${args.model || "pi 默认"}，开始于 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}）`);
     const r = await runCommittee(args, symbol);
     const secs = Math.round((Date.now() - t0) / 1000);
     if (!r.answer) {

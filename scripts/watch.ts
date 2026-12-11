@@ -13,8 +13,8 @@
  * the old plan and what happened; if that review fails the entry goes back to "open".
  * Past its expiry without triggering → "expired".
  *
- * Every triggered item is reviewed the same evening (no daily cap: each review runs on the Codex
- * subscription). Runs are logged in journal/watch-log.jsonl; COMMITTEE_WATCH=off turns the check off.
+ * Every triggered item is reviewed the same evening (no daily cap: each review runs on pi's
+ * default model, currently the Codex subscription). Runs are logged in journal/watch-log.jsonl; COMMITTEE_WATCH=off turns the check off.
  */
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";

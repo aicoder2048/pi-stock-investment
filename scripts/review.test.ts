@@ -3,7 +3,7 @@ import { buildPrompt, parseArgs, readEvents } from "./review";
 
 describe("arguments", () => {
   test("defaults to the Codex subscription; alias, symbols, question and context", () => {
-    expect(parseArgs(["nvda"], {})).toEqual({ model: "openai", symbols: ["NVDA"], question: undefined, context: undefined });
+    expect(parseArgs(["nvda"], {})).toEqual({ model: "", symbols: ["NVDA"], question: undefined, context: undefined });
     expect(parseArgs(["ollama", "NVDA,aapl", "-q", "要不要减仓？", "--context", "跌破 128"], {})).toEqual({
       model: "ollama",
       symbols: ["NVDA", "AAPL"],
@@ -11,8 +11,8 @@ describe("arguments", () => {
       context: "跌破 128",
     });
   });
-  test("PI_MODEL is ignored (unattended runs pick their own model); REVIEW_MODEL picks an alias", () => {
-    expect(parseArgs(["NVDA"], { PI_MODEL: "ollama/qwen" }).model).toBe("openai");
+  test("no alias = pi's own default (pi-run handles PI_MODEL); REVIEW_MODEL picks an alias", () => {
+    expect(parseArgs(["NVDA"], { PI_MODEL: "ollama/qwen" }).model).toBe("");
     expect(parseArgs(["NVDA"], { REVIEW_MODEL: "deepseek" }).model).toBe("deepseek");
     expect(() => parseArgs(["NVDA"], { REVIEW_MODEL: "anthropic/claude" })).toThrow(/REVIEW_MODEL/);
   });

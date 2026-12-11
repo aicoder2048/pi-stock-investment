@@ -51,7 +51,7 @@ just doctor               # 逐项检查，缺什么会告诉你怎么装
 
 ```bash
 just doctor            # 检查环境：缺什么、怎么装
-just pi-pm openai      # 打开投委会（Codex）；不写模型就用本地 Ollama
+just pi-pm openai      # 打开投委会（Codex）；不写模型就用 pi 的默认模型
 ```
 
 进去后输入 `/guide` 随时看这份说明，`/doctor` 检查环境。
@@ -149,7 +149,7 @@ just review NVDA --context "收盘站上 701.45"    # 附上背景
 just review ollama NVDA                        # 换模型（ollama / deepseek / openai）
 ```
 
-- 默认用 **Codex 订阅**（不跟随 `PI_MODEL`）；也可设 `REVIEW_MODEL=ollama`。
+- 默认用 **pi 的默认模型**（和其他命令一样）；也可设 `REVIEW_MODEL=ollama`。
 - PM 不会反问；缺的信息按默认处理并写明：没有 `portfolio.json` 就按 10 万美元空仓、单笔风险 1%。
 - 结论打印在终端，PDF 存 `reports/`，弹出通知并播报（`COMMITTEE_NOTIFY=off`、`COMMITTEE_VOICE=off` 可关）。
 - 用时：Codex 约 2–5 分钟，本地 Ollama 约 7 分钟。
@@ -194,7 +194,7 @@ flowchart LR
 
 - 只盯台账里有的代码，不会主动寻找新机会（下一阶段）。
 - 不知道你实际买卖了什么，除非你更新 `portfolio.json`。
-- 自主程度有边界：只用 Codex 订阅，不会自动换成按量计费的模型；`COMMITTEE_WATCH=off` 随时暂停。
+- 自主程度有边界：用 pi 的默认模型（目前是 Codex 订阅），拒绝 `anthropic/*`；把 pi 的默认改成按量计费的模型，无人值守的复查也会跟着按量计费；`COMMITTEE_WATCH=off` 随时暂停。
 
 ### 决议台账和复查条件
 
@@ -239,8 +239,8 @@ just brief                # 现在生成一份今日简报
 
 | 时间（美东） | 做什么 | 用大模型吗 |
 |---|---|---|
-| 10:30–15:30 每小时 | 盘中检查（`just intraday`）：价格线盘中被越过 → 提醒；"盘中"硬线被碰到或越过收盘线 2% 以上 → 简化版投委会紧急复查，报告存 `reports/intraday/` | 只在紧急复查时（Codex） |
-| 16:45 | 更新日线 → 补期权成交量 → `just watch` 检查台账，触发了才跑 `just review`（带上次的计划和触发原因）→ 收盘复盘：今天公布的宏观事件的实际数值和收盘涨跌（`reports/briefs/<日期>-close.html`） | 只在触发时（Codex） |
+| 10:30–15:30 每小时 | 盘中检查（`just intraday`）：价格线盘中被越过 → 提醒；"盘中"硬线被碰到或越过收盘线 2% 以上 → 简化版投委会紧急复查，报告存 `reports/intraday/` | 只在紧急复查时（pi 默认模型） |
+| 16:45 | 更新日线 → 补期权成交量 → `just watch` 检查台账，触发了才跑 `just review`（带上次的计划和触发原因）→ 收盘复盘：今天公布的宏观事件的实际数值和收盘涨跌（`reports/briefs/<日期>-close.html`） | 只在触发时（pi 默认模型） |
 | 08:45 | 今日简报：已公布宏观事件的结果（FRED 实际值对比上一期、当天涨跌）、等待复查的事项、价格离每条线多远、未来 3 天宏观事件；存 `reports/briefs/` 的 `.md` 和 `.html`，看板里可直接点开，只弹通知 | 不用 |
 
 - 有事才找你：自动复查的建议和上次不一样（比如观望 → 减仓），才弹通知、播报；建议没变只记账、存 PDF，看板上写"建议不变"。
@@ -254,7 +254,7 @@ just brief                # 现在生成一份今日简报
 所有命令都在项目目录里用 `just` 运行。**直接敲 `just` 会按下面的分组列出全部命令和一句话说明。**
 
 两个通用规则：
-- **选模型**：凡是会用到大模型的命令，第一个参数可以写 `ollama`、`openai`（Codex 订阅）或 `deepseek`，不写就用 pi 的默认模型，例如 `just pi-pm openai`、`just pi-ta openai -p "…"`。`just review` 例外，它默认用 Codex。
+- **选模型**：凡是会用到大模型的命令，第一个参数可以写 `ollama`、`openai`（Codex 订阅）或 `deepseek`，不写就用 pi 的默认模型（`just review` 也一样），例如 `just pi-pm openai`、`just pi-ta openai -p "…"`。
 - **一次性提问**：加 `-p "问题"`，不进界面，答完就退出。
 
 | 分组 | 命令 | 作用 |

@@ -31,9 +31,9 @@ portfolio-manager *args:
 
 alias pi-pm := portfolio-manager
 
-# Committee without the UI (scripts/review.ts); Codex subscription unless a model alias / REVIEW_MODEL is given
+# Committee without the UI (scripts/review.ts); pi's own default model unless a model alias / REVIEW_MODEL is given
 [group('1 投委会')]
-[doc('不进界面跑一次投委会：just review NVDA [AAPL…] [-q "问题"] [--context "背景"]，默认 Codex')]
+[doc('不进界面跑一次投委会：just review NVDA [AAPL…] [-q "问题"] [--context "背景"]，默认用 pi 的默认模型')]
 review *args:
     @bun scripts/review.ts "$@"
 
