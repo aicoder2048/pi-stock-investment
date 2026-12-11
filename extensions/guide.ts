@@ -3,6 +3,7 @@
  *
  *   /guide    shows README.md (members, commands, examples)
  *   /doctor   runs scripts/doctor.sh (environment check) and shows the result
+ *   /sync     runs scripts/sync_futu_portfolio.py to refresh portfolio.json from Futu OpenD
  *   typo guard: "/ticket add X" (no such command) is stopped with "did you mean /ticker?"
  *             instead of being sent to the portfolio manager as a question
  *
@@ -20,11 +21,45 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ENTRY = "committee-guide";
 
-/** Doctor output (✅ / ⚠️ / ❌ lines) as markdown. */
+/** Doctor output (✅ / ⚠️ / ❌ / ℹ️ lines) as markdown. */
 export function doctorMarkdown(output: string, code: number | null): string {
   const lines = output.trim().split("\n").map((l) => l.trimEnd());
-  const body = lines.map((l) => (/^(✅|⚠️|❌)/.test(l) ? `- ${l}` : l ? `\n**${l}**\n` : "")).join("\n");
+  const body = lines.map((l) => (/^(✅|⚠️|❌|ℹ️)/.test(l) ? `- ${l}` : l ? `\n**${l}**\n` : "")).join("\n");
   return `## 环境检查\n\n${body}\n\n${code === 0 ? "" : "按 ❌ 后面的提示处理，处理完再运行 `/doctor`。"}`.trim();
+}
+
+/** Format `sync_futu_portfolio.py --json` output into a concise TUI summary. */
+export function syncMarkdown(output: string, code: number | null): string {
+  const trimmed = output.trim();
+  if (code !== 0) {
+    return `## 持仓同步（Futu OpenD）\n\n❌ 同步失败：${trimmed || `退出码 ${code}`}`;
+  }
+  try {
+    const data = JSON.parse(trimmed);
+    const equity = Number(data.account_equity ?? 0);
+    const cash = Number(data.cash_usd ?? 0);
+    const positions: any[] = Array.isArray(data.positions) ? data.positions : [];
+    const normNote = data.normalized_to ? `（已按 \`--normalize ${data.normalized_to}\` 脱敏缩放）` : "";
+    const lines: string[] = [
+      "## 持仓同步完成（Futu OpenD）",
+      "",
+      `- **最新总净值**：$${equity.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${normNote}`,
+      `- **现金（折合 USD）**：$${cash.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      ...(data.fund_assets_usd
+        ? [`- **基金资产（折合 USD）**：$${Number(data.fund_assets_usd).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`]
+        : []),
+      `- **持仓数量**：${positions.length} 只（已写入 \`portfolio.json\`）`,
+    ];
+    if (positions.length) {
+      lines.push("", "| 代码 | 数量 | 成本 | 止损 |", "|---|---|---|---|");
+      for (const p of positions) {
+        lines.push(`| ${p.symbol} | ${p.quantity} | ${p.cost ?? "—"} | ${p.stop ?? "—"} |`);
+      }
+    }
+    return lines.join("\n");
+  } catch {
+    return `## 持仓同步（Futu OpenD）\n\nℹ️ ${trimmed || "OpenD 未连接或已禁用，未修改 portfolio.json。"}`;
+  }
 }
 
 function distance(a: string, b: string): number {
@@ -63,6 +98,21 @@ function runDoctor(): Promise<{ output: string; code: number | null }> {
   });
 }
 
+function runFutuSync(rawArgs: string): Promise<{ output: string; code: number | null }> {
+  const extra = rawArgs.trim() ? rawArgs.trim().split(/\s+/) : [];
+  return new Promise((done) => {
+    const p = spawn("python3", [join(ROOT, "scripts/sync_futu_portfolio.py"), "--json", ...extra], {
+      cwd: ROOT,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    p.stdout.on("data", (d) => (out += d));
+    p.stderr.on("data", (d) => (out += d));
+    p.on("error", (e) => done({ output: `无法运行 scripts/sync_futu_portfolio.py：${e.message}`, code: 1 }));
+    p.on("close", (code) => done({ output: out, code }));
+  });
+}
+
 export default function guideExtension(pi: ExtensionAPI) {
   pi.on("input", async (event: any, ctx: any) => {
     if (event.source !== "interactive") return { action: "continue" };
@@ -90,11 +140,20 @@ export default function guideExtension(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("doctor", {
-    description: "检查环境：Ollama、模型、登录、数据源、语音（不经过模型）",
+    description: "检查环境：Ollama、模型、登录、数据源、Futu OpenD、语音（不经过模型）",
     handler: async (_args, ctx) => {
       ctx.ui.notify("正在检查环境…", "info");
       const { output, code } = await runDoctor();
       pi.appendEntry(ENTRY, { markdown: doctorMarkdown(output, code) });
+    },
+  });
+
+  pi.registerCommand("sync", {
+    description: "从 Futu OpenD 同步实盘持仓到 portfolio.json（可选 --normalize 100000，不经过模型）",
+    handler: async (args, ctx) => {
+      ctx.ui.notify("正在同步 Futu 持仓…", "info");
+      const { output, code } = await runFutuSync(args ?? "");
+      pi.appendEntry(ENTRY, { markdown: syncMarkdown(output, code) });
     },
   });
 }

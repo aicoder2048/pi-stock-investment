@@ -14,7 +14,9 @@ committee-logs/
 
 # personal runtime state
 portfolio.json
+external_assets.json
 ticker.json
+.cache/
 
 # misc
 .DS_Store
@@ -25,3 +27,4 @@ __pycache__/
 
 # personal notes and plans (local only)
 TODO/
+spec/

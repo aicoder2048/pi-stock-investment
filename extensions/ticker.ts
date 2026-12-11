@@ -15,7 +15,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,11 +26,16 @@ import { fileURLToPath } from "node:url";
 export const MARKET = ["SPY", "QQQ", "DIA", "IWM", "^VIX"];
 export const CRYPTO = ["BTC-USD", "ETH-USD"];
 
-/** User input / portfolio symbols → Yahoo symbols: BTCUSDT → BTC-USD, VIX → ^VIX, BRK.B → BRK-B. */
+/** User input / portfolio symbols → Yahoo symbols: BTCUSDT → BTC-USD, VIX → ^VIX, BRK.B → BRK-B, HK.00700 / 00700 → 0700.HK. */
 export function toYahoo(raw: string): string | undefined {
   let s = raw.trim().toUpperCase();
   if (!s) return undefined;
   if (s === "VIX") s = "^VIX";
+  const hkPrefix = s.match(/^HK\.(\d{1,5})$/);
+  if (hkPrefix) s = `${(hkPrefix[1].replace(/^0+/, "") || "0").padStart(4, "0")}.HK`;
+  else if (/^\d{5}$/.test(s)) s = `${(s.replace(/^0+/, "") || "0").padStart(4, "0")}.HK`;
+  else if (/^\d{1,5}\.HK$/.test(s)) s = `${(s.slice(0, -3).replace(/^0+/, "") || "0").padStart(4, "0")}.HK`;
+  else if (s.startsWith("US.")) s = s.slice(3);
   const pair = s.match(/^([A-Z0-9]{2,10})(USDT|USDC|FDUSD|BUSD)$/);
   if (pair) s = `${pair[1]}-USD`;
   s = s.replace(/^([A-Z]+)\.([A-Z])$/, "$1-$2");
@@ -128,6 +133,51 @@ export async function fetchQuote(symbol: string, signal?: AbortSignal): Promise<
   return parseChart(await r.json());
 }
 
+/**
+ * Read fresh locally cached Futu OpenD quotes from `.cache/futu_rpc/` when OpenD is online.
+ * Returns an empty map if OpenD is offline, cache is absent, or entries are stale.
+ */
+export function readFutuCachedQuotes(cacheDir: string, now = Date.now(), maxAgeMs = 120_000): Map<string, Quote> {
+  const out = new Map<string, Quote>();
+  const capsFile = join(cacheDir, "futu_capabilities.json");
+  if (!existsSync(capsFile)) return out;
+  try {
+    const caps = JSON.parse(readFileSync(capsFile, "utf8"));
+    if (!caps?.connected) return out;
+  } catch {
+    return out;
+  }
+  const rpcDir = join(cacheDir, "futu_rpc");
+  if (!existsSync(rpcDir)) return out;
+  try {
+    for (const name of readdirSync(rpcDir)) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        const entry = JSON.parse(readFileSync(join(rpcDir, name), "utf8"));
+        if (typeof entry?.key !== "string" || !entry.key.startsWith("get_market_snapshot:")) continue;
+        const storedMs = Number(entry.stored_at) * 1000;
+        if (!Number.isFinite(storedMs) || now - storedMs > maxAgeMs) continue;
+        if (!Array.isArray(entry.data)) continue;
+        for (const row of entry.data) {
+          const sym = toYahoo(String(row?.code ?? ""));
+          const price = Number(row?.last_price);
+          const prevClose = Number(row?.prev_close_price);
+          if (!sym || !(price > 0) || !(prevClose > 0)) continue;
+          const prev = out.get(sym);
+          if (!prev || storedMs >= prev.time) {
+            out.set(sym, { symbol: sym, price, prevClose, time: storedMs, type: "FUTU" });
+          }
+        }
+      } catch {
+        // ignore unreadable or half-written cache entries
+      }
+    }
+  } catch {
+    // ignore missing rpcDir
+  }
+  return out;
+}
+
 /** US stock session from SPY's trading period: 盘前 / 盘中 / 已收盘. */
 export function usSession(spy: Quote | undefined, now: number): string {
   if (!spy?.regular) return "";
@@ -201,7 +251,7 @@ export default function tickerExtension(pi: ExtensionAPI) {
   const quotes = new Map<string, Quote>();
   const errors = new Map<string, string>();
   let settings: Settings = { enabled: true, watchlist: [] };
-  let files = { settings: "", portfolio: "" };
+  let files = { settings: "", portfolio: "", cacheDir: "" };
   let symbols: string[] = [];
   let ui: any;
   let tui: any;
@@ -213,8 +263,15 @@ export default function tickerExtension(pi: ExtensionAPI) {
 
   const refresh = async () => {
     symbols = allSymbols(settings, holdingSymbols(files.portfolio));
+    const futuCache = files.cacheDir ? readFutuCachedQuotes(files.cacheDir) : new Map<string, Quote>();
     await Promise.all(
       symbols.map(async (s) => {
+        const cached = futuCache.get(s);
+        if (cached) {
+          quotes.set(s, cached);
+          errors.delete(s);
+          return;
+        }
         try {
           quotes.set(s, await fetchQuote(s));
           errors.delete(s);
@@ -266,7 +323,7 @@ export default function tickerExtension(pi: ExtensionAPI) {
     if (!ctx.hasUI) return;
     ui = ctx.ui;
     const root = projectDir(ctx.cwd);
-    files = { settings: join(root, "ticker.json"), portfolio: join(root, "portfolio.json") };
+    files = { settings: join(root, "ticker.json"), portfolio: join(root, "portfolio.json"), cacheDir: join(root, ".cache") };
     try {
       settings = loadSettings(files.settings);
     } catch (e) {

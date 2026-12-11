@@ -97,5 +97,43 @@ else
   warn "没有 FRED_API_KEY（宏观数据用，可选）→ 在 .env 里加 FRED_API_KEY=…"
 fi
 
+if command -v python3 >/dev/null 2>&1 && [ -f "${ROOT}/scripts/futu_client.py" ]; then
+  futu_json=$(python3 "${ROOT}/scripts/futu_client.py" --probe --force --json 2>/dev/null || true)
+  if [ -n "$futu_json" ]; then
+    futu_summary=$(FUTU_PROBE_JSON="$futu_json" python3 - <<'PY' 2>/dev/null || true
+import json, os
+d = json.loads(os.environ.get("FUTU_PROBE_JSON", "{}"))
+enabled = d.get("enabled", "auto")
+host = d.get("host", "127.0.0.1")
+port = d.get("port", 11111)
+if enabled == "off":
+    print("INFO|Futu OpenD 已禁用（FUTU_ENABLED=off），使用默认外部数据源")
+elif d.get("connected"):
+    hk = d.get("hk_quote_right", "NONE")
+    us = d.get("us_quote_right", "NONE")
+    cn = d.get("cn_quote_right", "NONE")
+    cr = "ON" if d.get("crypto_enabled") else "OFF"
+    kl = int(d.get("history_kl_quota_remaining", 0))
+    kmin = int(d.get("kline_quota_min", 20))
+    sub = int(d.get("sub_quota_remaining", 0))
+    print(f"OK|Futu OpenD ({host}:{port}) 已连接 · 权限 HK={hk} US={us} CN={cn} Crypto={cr} · 7天历史K线配额 {kl}（阈值 {kmin}）· 订阅配额 {sub}")
+    if kl < kmin:
+        print(f"WARN|Futu 7天历史K线剩余配额 ({kl}) 低于安全阈值 ({kmin})：非持仓标的将自动降级到外部数据源")
+else:
+    inst = d.get("futu_installed", False)
+    hint = "（未安装 futu-api 可选依赖）" if not inst else "（本地 OpenD 未运行）"
+    print(f"INFO|Futu OpenD ({host}:{port}) 未连接{hint}：可选功能，系统自动回退至 Yahoo / Binance")
+PY
+)
+    while IFS='|' read -r lvl msg; do
+      case "$lvl" in
+        OK)   ok "$msg" ;;
+        WARN) warn "$msg" ;;
+        INFO) echo "ℹ️  $msg" ;;
+      esac
+    done <<< "$futu_summary"
+  fi
+fi
+
 echo
 [ $need = 0 ] && echo "结论：可以运行" || echo "结论：先处理上面的 ❌"

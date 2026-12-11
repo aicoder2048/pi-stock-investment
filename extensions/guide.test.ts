@@ -1,11 +1,30 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import guideExtension, { doctorMarkdown, unknownCommand } from "./guide";
+import guideExtension, { doctorMarkdown, syncMarkdown, unknownCommand } from "./guide";
 
-test("registers /guide and /doctor, no tools", () => {
+test("registers /guide, /doctor and /sync, no tools", () => {
   const cmds: string[] = [];
   guideExtension({ registerCommand: (n: string) => cmds.push(n), registerTool: () => cmds.push("TOOL"), registerEntryRenderer() {}, appendEntry() {}, on() {} } as any);
-  expect(cmds).toEqual(["guide", "doctor"]);
+  expect(cmds).toEqual(["guide", "doctor", "sync"]);
+});
+
+test("syncMarkdown formats synced portfolio JSON and offline fallback cleanly", () => {
+  const okMd = syncMarkdown(
+    JSON.stringify({
+      account_equity: 100000,
+      cash_usd: 40000,
+      normalized_to: 100000,
+      positions: [{ symbol: "0700.HK", quantity: 200, cost: 350 }],
+    }),
+    0,
+  );
+  expect(okMd).toContain("100,000.00");
+  expect(okMd).toContain("0700.HK");
+  expect(okMd).toContain("--normalize 100000");
+
+  const offMd = syncMarkdown("Futu OpenD 未连接或已禁用，跳过持仓同步。\n", 0);
+  expect(offMd).toContain("ℹ️");
+  expect(offMd).toContain("未连接");
 });
 
 test("doctor output becomes a markdown list; failures get a hint", () => {

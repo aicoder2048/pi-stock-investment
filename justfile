@@ -27,7 +27,7 @@ default:
 [group('1 投委会')]
 [doc('打开投委会对话：just pi-pm [ollama|openai|deepseek]，加 -p "问题" 一次性出结果')]
 portfolio-manager *args:
-    @just pi-run "$@" -e extensions/committee.ts -e extensions/ticker.ts -e extensions/voice.ts -e extensions/report.ts -e extensions/journal.ts -e extensions/guide.ts -e extensions/market-data.ts --tools convene_committee --no-mcp --no-skills --append-system-prompt prompt-engineering/portfolio-manager.md
+    @if [ "${FUTU_ENABLED:-auto}" != "off" ] && command -v python3 >/dev/null 2>&1; then python3 scripts/sync_futu_portfolio.py --quiet 2>/dev/null || true; fi; just pi-run "$@" -e extensions/committee.ts -e extensions/ticker.ts -e extensions/voice.ts -e extensions/report.ts -e extensions/journal.ts -e extensions/guide.ts -e extensions/market-data.ts --tools convene_committee --no-mcp --no-skills --append-system-prompt prompt-engineering/portfolio-manager.md
 
 alias pi-pm := portfolio-manager
 
@@ -35,6 +35,7 @@ alias pi-pm := portfolio-manager
 [group('1 投委会')]
 [doc('不进界面跑一次投委会：just review NVDA [AAPL…] [-q "问题"] [--context "背景"]，默认用 pi 的默认模型')]
 review *args:
+    @if [ "${FUTU_ENABLED:-auto}" != "off" ] && command -v python3 >/dev/null 2>&1; then python3 scripts/sync_futu_portfolio.py --quiet 2>/dev/null || true; fi
     @bun scripts/review.ts "$@"
 
 # ============================================================================
@@ -53,6 +54,12 @@ schedule cmd="status":
 [doc('检查决议台账，触发了才开会：just watch，加 --dry-run 只看不做')]
 watch *args:
     @bun scripts/watch.ts "$@"
+
+# Event-driven real-time watcher via Futu OpenD quote push (0 LLM tokens until triggered)
+[group('2 自主运行')]
+[doc('Futu OpenD 实时推送盯盘（0 Token）：触发台账价格条件时自动唤醒 just review')]
+futu-watch *args:
+    @python3 scripts/futu_watcher.py "$@"
 
 # Did the advice hold up? Each decision vs the price 5 and 20 trading days later (no model)
 [group('2 自主运行')]
@@ -161,6 +168,12 @@ alias pi-bt := strategy-validation
 [doc('更新日线：just data（跟踪中的代码）| just data all（全部）| just data NVDA AAPL')]
 data *symbols:
     @bun extensions/market-data.ts "$@"
+
+# Optional (Futu OpenD): sync real-account holdings & cash into portfolio.json
+[group('4 数据')]
+[doc('从 Futu OpenD 同步实盘持仓到 portfolio.json（支持透传 --normalize 100000）')]
+sync-futu *args:
+    @python3 scripts/sync_futu_portfolio.py "$@"
 
 # Optional (Massive Flat Files keys): daily call / put option volume for every US underlying → data/options-volume/
 # First run downloads ~1 GB (a year); later runs add only the new days.

@@ -118,7 +118,8 @@ PI_MODEL=openai-codex/gpt-6.2-astra just pi-pm   # 其他模型写全名
 | 命令 | 作用 |
 |---|---|
 | `/guide` | 显示这份说明 |
-| `/doctor` | 检查环境 |
+| `/doctor` | 检查环境（含可选 Futu OpenD 状态与配额） |
+| `/sync` / `/sync --normalize 100000` | 从 Futu OpenD 同步实盘持仓到 `portfolio.json`（可选净值脱敏缩放） |
 | `/experts` | 列出投委会成员和出场次数 |
 | `/experts-grid 2` | 专家看板改成 2 列 |
 | `/ticker status` | 行情条的每个报价和数据时间 |

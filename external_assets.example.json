@@ -1,0 +1,9 @@
+{
+  "base_currency": "USD",
+  "cash": [
+    { "currency": "HKD", "amount": 50000, "note": "Bank Savings" }
+  ],
+  "positions": [
+    { "symbol": "BTC", "quantity": 0.25, "avg_cost": 65000, "currency": "USD", "source": "cold_wallet" }
+  ]
+}

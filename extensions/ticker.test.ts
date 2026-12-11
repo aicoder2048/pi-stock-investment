@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
@@ -14,6 +14,7 @@ import tickerExtension, {
   parseChart,
   parseSymbols,
   type Quote,
+  readFutuCachedQuotes,
   renderTicker,
   saveSettings,
   tickerContent,
@@ -129,6 +130,39 @@ describe("registration", () => {
     tickerExtension({ registerCommand: (n: string) => commands.push(n), registerTool: (t: any) => tools.push(t.name), on() {} } as any);
     expect(commands).toEqual(["ticker"]);
     expect(tools).toEqual([]);
+  });
+});
+
+describe("Futu HK symbols and local quote cache", () => {
+  test("normalizes HK symbols to Yahoo format", () => {
+    expect(toYahoo("00700")).toBe("0700.HK");
+    expect(toYahoo("HK.00700")).toBe("0700.HK");
+    expect(toYahoo("HK.09988")).toBe("9988.HK");
+    expect(toYahoo("US.NVDA")).toBe("NVDA");
+  });
+
+  test("reads fresh cached quotes when OpenD is online and ignores when offline", () => {
+    const cacheRoot = mkdtempSync(join(tmpdir(), "futu-ticker-cache-"));
+    const rpcDir = join(cacheRoot, "futu_rpc");
+    mkdirSync(rpcDir, { recursive: true });
+    const nowSec = Math.floor(Date.now() / 1000);
+    writeFileSync(join(cacheRoot, "futu_capabilities.json"), JSON.stringify({ connected: true }));
+    writeFileSync(
+      join(rpcDir, "snap1.json"),
+      JSON.stringify({
+        key: 'get_market_snapshot:{"codes":["HK.00700"]}',
+        stored_at: nowSec,
+        data: [{ code: "HK.00700", last_price: 412.4, prev_close_price: 405.0 }],
+      }),
+    );
+
+    const onlineQuotes = readFutuCachedQuotes(cacheRoot, nowSec * 1000 + 5000);
+    expect(onlineQuotes.get("0700.HK")?.price).toBe(412.4);
+    expect(onlineQuotes.get("0700.HK")?.prevClose).toBe(405.0);
+
+    // Offline -> returns empty map
+    writeFileSync(join(cacheRoot, "futu_capabilities.json"), JSON.stringify({ connected: false }));
+    expect(readFutuCachedQuotes(cacheRoot, nowSec * 1000 + 5000).size).toBe(0);
   });
 });
 

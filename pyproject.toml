@@ -1,0 +1,9 @@
+[project]
+name = "pi-stock-investment"
+version = "0.1.0"
+description = "Optional Python data & Futu OpenD integration scripts for pi-stock-investment"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+futu = ["futu-api>=8.0"]
