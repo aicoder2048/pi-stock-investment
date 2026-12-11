@@ -291,7 +291,7 @@ just brief                # 现在生成一份今日简报
 
 ## 其他
 
-- **使用指南（PDF）**：`docs/圆桌派使用指南.pdf`，12 页，适合从头读一遍；源文件 `docs/user-guide.md`，改完用 techdoc-pdf 重新生成。
+- **使用指南（PDF）**：`docs/圆桌派使用指南.pdf`，14 页，适合从头读一遍；源文件 `docs/user-guide.md`，改完用 techdoc-pdf 重新生成。
 - **PDF 技能**：`skills/finance-report-pdf/` 能把 Markdown 做成专业 PDF：`just pdf openai -p "/skill:finance-report-pdf 把 notes.md 做成 PDF 放到 reports/"`。
 - **数据来源**：行情、财报、期权、做空、内部人来自 Yahoo Finance（可能延迟）；宏观来自 FRED 和美联储官网；每日卖空量来自 FINRA；恐惧贪婪指数来自 CNN 和 alternative.me；加密 K 线来自 Binance、资金费率来自 OKX；新闻来自 Google News 和 Yahoo RSS（只有标题和摘要）；期权历史来自 Massive（可选）。只用已收盘的 K 线。
 - **许可证**：MIT，见 `LICENSE`。
