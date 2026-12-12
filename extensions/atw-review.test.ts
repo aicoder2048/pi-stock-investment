@@ -16,6 +16,9 @@ const justfile = fileURLToPath(new URL("../justfile", import.meta.url));
 const start = ["--atw", "TEST", "-q", "固定方案", "--context", "固定背景"];
 const researchCalls = ["technical-analysis", "fundamental-analysis", "news-analysis"];
 const prepCalls = [...researchCalls, "pi-run"];
+const researchStages = ["fundamental", "input", "news", "technical"];
+const noProposalReason = "缺少验证进场条件所需的研究依据";
+const completion = `Assessment complete — no proposal.\n理由：${noProposalReason}`;
 const reviewCalls = ["risk-management", "red-team"];
 const allCalls = [...prepCalls, ...reviewCalls];
 const draftStages = ["draft", "fundamental", "input", "news", "technical"];
@@ -81,6 +84,8 @@ if (riskMode) {
   }
 }
 let text = recipe === "pi-run" ? JSON.stringify(draft) : recipe + " fixture report";
+if (phase === "pi-run" && process.env.DRAFT_OUTPUT !== undefined) text = process.env.DRAFT_OUTPUT;
+if (phase === "pi-run" && process.env.DRAFT_TIMEOUT === "1") await Bun.sleep(3000);
 if (phase === "decision") {
   const decision = ${JSON.stringify(proposedDecision)};
   if (process.env.DECISION_OUTPUT === "oversized") decision.quantity = 5;
@@ -138,11 +143,11 @@ if (failure === "exit") process.exit(1);
       try { db.query("UPDATE artifacts SET payload = ? WHERE stage = 'risk'").run(JSON.stringify(value)); }
       finally { db.close(); }
     },
-    blockDecisionSave(id: string, blocked: boolean) {
+    blockSave(id: string, stage: "decision" | "no-proposal", blocked: boolean) {
       using db = new Database(join(root, ".atw-review", id, "state.sqlite"));
       db.exec(blocked
-        ? `CREATE TRIGGER block_decision BEFORE INSERT ON artifacts WHEN NEW.stage = 'decision' BEGIN SELECT RAISE(ABORT, 'fixture commit failed'); END`
-        : "DROP TRIGGER block_decision");
+        ? `CREATE TRIGGER block_save BEFORE INSERT ON artifacts WHEN NEW.stage = '${stage}' BEGIN SELECT RAISE(ABORT, 'fixture commit failed'); END`
+        : "DROP TRIGGER block_save");
     },
     close() { rmSync(root, { recursive: true, force: true }); },
   };
@@ -176,7 +181,83 @@ test("ATW rejects mismatched, incomplete and out-of-budget drafts", () => {
   for (const invalid of [{ ...draft, symbol: "WRONG" }, { ...draft, stop: 105 }, { ...draft, quantity: 11 }, { ...draft, holdingDays: 0 }, { ...draft, rationale: " " }]) {
     expect(() => parseAtwDraft(JSON.stringify(invalid), "TEST")).toThrow();
   }
-  expect(() => parseAtwDraft('{"missing":"缺少进场依据"}', "TEST")).toThrow("缺少进场依据");
+});
+
+test("ATW accepts the standalone no-proposal envelope, including fenced JSON", () => {
+  const response = JSON.stringify({ missing: `  ${noProposalReason}  ` });
+  expect(parseAtwDraft(`\`\`\`json\n${response}\n\`\`\``, "TEST")).toEqual({ missing: noProposalReason });
+  expect(() => parseAtwDraft(JSON.stringify({ missing: "\x00" }), "TEST")).toThrow("非空理由");
+});
+
+test("just review --atw saves a no-proposal outcome and replays it without any workers", () => {
+  const f = fixture();
+  try {
+    const first = f.run(start, { PI_MODEL: "fixture/model", DRAFT_OUTPUT: JSON.stringify({ missing: noProposalReason }) });
+    expect(first.code).toBe(0);
+    expect(first.err).toBe("");
+    expect(first.out).toContain(completion);
+    expect(first.out).not.toContain("ATW 决议");
+    const id = runId(first.out);
+    const saved = f.artifacts(id);
+    expect(f.stages(id)).toEqual([...researchStages, "no-proposal"].sort());
+    expect(JSON.parse(saved["no-proposal"])).toEqual({ missing: noProposalReason });
+    expect(callsOf(f)).toEqual(prepCalls);
+
+    const replay = f.run(resume(id), { FAIL_WORKER: "pi-run" });
+    expect(replay.code).toBe(0);
+    expect(replay.err).toBe("");
+    expect(replay.out).toContain(completion);
+    expect(replay.out).not.toContain("ATW 决议");
+    expect(callsOf(f)).toEqual(prepCalls);
+    expect(f.artifacts(id)).toEqual(saved);
+  } finally { f.close(); }
+});
+
+for (const [scenario, output, error] of [
+  ["timeout", JSON.stringify({ missing: noProposalReason }), "主席拟案调用超时"],
+  ["malformed JSON", '{"missing":', "草案不是有效 JSON"],
+  ["absent explanation", '{}', "草案缺少完整"],
+  ["blank explanation", JSON.stringify({ missing: "  \n " }), "非空理由"],
+  ["non-string explanation", JSON.stringify({ missing: false }), "非空理由"],
+  ["mixed outcome", JSON.stringify({ ...draft, missing: noProposalReason }), "非空理由"],
+]) {
+  test(`ATW does not complete a no-proposal run after ${scenario}`, () => {
+    const f = fixture();
+    try {
+      const failed = f.run(start, {
+        PI_MODEL: "fixture/model", DRAFT_OUTPUT: output,
+        ...(scenario === "timeout" ? { DRAFT_TIMEOUT: "1", REVIEW_TIMEOUT_S: "1" } : {}),
+      });
+      expect(failed.code).not.toBe(0);
+      expect(failed.err).toContain(error);
+      expect(failed.out).not.toContain("Assessment complete — no proposal.");
+      expect(f.stages(runId(failed.out))).toEqual(researchStages);
+      expect(callsOf(f)).toEqual(prepCalls);
+    } finally { f.close(); }
+  });
+}
+
+test("ATW does not report no proposal until its database insert succeeds", () => {
+  const f = fixture();
+  try {
+    const partial = f.run(start, { PI_MODEL: "fixture/model", FAIL_WORKER: "pi-run" });
+    expect(partial.code).not.toBe(0);
+    const id = runId(partial.out);
+    const reply = { DRAFT_OUTPUT: JSON.stringify({ missing: noProposalReason }) };
+    f.blockSave(id, "no-proposal", true);
+    const failed = f.run(resume(id), reply);
+    expect(failed.code).not.toBe(0);
+    expect(failed.err).toContain("fixture commit failed");
+    expect(failed.out).not.toContain("Assessment complete — no proposal.");
+    expect(f.stages(id)).toEqual(researchStages);
+
+    f.blockSave(id, "no-proposal", false);
+    const finished = f.run(resume(id), reply);
+    expect(finished.code).toBe(0);
+    expect(finished.out).toContain(completion);
+    expect(f.stages(id)).toEqual([...researchStages, "no-proposal"].sort());
+    expect(callsOf(f)).toEqual([...prepCalls, "pi-run", "pi-run"]);
+  } finally { f.close(); }
 });
 
 test("just review --atw saves a veto decision after both reviews without asking the chair to override it", () => {
@@ -423,13 +504,13 @@ test("ATW never displays a decision whose insert failed", () => {
     const partial = f.run(start, { PI_MODEL: "fixture/decision", FAIL_WORKER: "red-team" });
     expect(partial.code).not.toBe(0);
     const id = runId(partial.out);
-    f.blockDecisionSave(id, true);
+    f.blockSave(id, "decision", true);
     const failed = f.run(resume(id));
     expect(failed.code).not.toBe(0);
     expect(failed.err).toContain("fixture commit failed");
     expect(failed.out).not.toContain("ATW 决议");
     expect(f.stages(id)).toEqual(reviewStages);
-    f.blockDecisionSave(id, false);
+    f.blockSave(id, "decision", false);
     const resumed = f.run(resume(id));
     expect(resumed.code).toBe(0);
     expect(resumed.out).toContain("ATW 决议已保存");
