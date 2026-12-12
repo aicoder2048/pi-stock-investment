@@ -12,7 +12,8 @@ const RESEARCH = ["technical", "fundamental", "news"] as const;
 type ResearchExpert = typeof RESEARCH[number];
 const ALIASES = ["ollama", "deepseek", "openai"] as const;
 type Alias = typeof ALIASES[number];
-const SYMBOL = /^[A-Z0-9]{1,10}(?:\.[A-Z0-9]{1,6}|-[A-Z])?$/;
+const SYMBOL_TEXT = String.raw`[A-Z0-9]{1,10}(?:\.[A-Z0-9]{1,6}|-[A-Z])?`;
+const SYMBOL = new RegExp(`^${SYMBOL_TEXT}$`);
 const RUN_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const USAGE = '用法：just review --atw [模型别名] 股票代码 -q "待评估方案" [--context "背景"]，或 just review --atw --resume RUN_ID';
 const MODEL_HELP = "无法确定 ATW 模型，请显式设置 PI_MODEL=provider/model 或选择模型别名。";
@@ -27,6 +28,32 @@ interface ReviewInput {
 
 type PendingInput = Omit<ReviewInput, "model"> & { model?: string; alias?: Alias };
 type ReviewCommand<T = PendingInput> = { input: T } | { resume: string };
+
+// These are deliberately narrow clause patterns, not a search for every ticker in the question.
+const QUESTION_TICKER = String.raw`\$?(${SYMBOL_TEXT})(?![A-Za-z0-9_]|[.-][A-Za-z0-9])`;
+const TRADE_ACTION = "做多|做空|买入|卖出|建仓|加仓|减仓";
+const ACTION_TAIL = String.raw`\s*(?:方案|机会|策略|计划)?\s*(?:吗|么|是否可行|行不行)?`;
+const SUBJECT_TRADE = String.raw`\s*(?:现在|目前|今天)?\s*(?:有没有|有无|能不能|能否|是否)?\s*(?:值得(?:评估|考虑)?的?|适合|可以)?\s*(?:${TRADE_ACTION})${ACTION_TAIL}`;
+const TRADE_TARGETS = [
+  new RegExp(String.raw`^(?:请\s*)?${QUESTION_TICKER}(?:\s*股票)?${SUBJECT_TRADE}$`, "i"),
+  new RegExp(String.raw`^(?:请\s*)?(?:${TRADE_ACTION})\s*${QUESTION_TICKER}${ACTION_TAIL}$`, "i"),
+  new RegExp(String.raw`^(?:请\s*)?评估\s*${QUESTION_TICKER}(?:\s*的\s*(?:${TRADE_ACTION})${ACTION_TAIL}|${SUBJECT_TRADE})$`, "i"),
+];
+const STANDALONE_ASSESSMENT = new RegExp(String.raw`^(?:请\s*)?评估\s*${QUESTION_TICKER}$`, "i");
+const COMPARISON_QUALIFIER = /^(?:仅|只)?(?:用作|作为|作|当作).*(?:对比|比较|背景|参照|参考|基准|对照)/;
+
+function conflictingTarget(primary: string, question: string): string | undefined {
+  const clauses = question.normalize("NFKC").split(/[，,。；;！!？?\n]+/)
+    .map((clause) => clause.trim().replace(/\s+/g, " ")).filter(Boolean);
+  for (const [index, clause] of clauses.entries()) {
+    const trade = TRADE_TARGETS.map((pattern) => clause.match(pattern)?.[1]).find(Boolean);
+    const standalone = COMPARISON_QUALIFIER.test(clauses[index + 1] ?? "") ? undefined : clause.match(STANDALONE_ASSESSMENT)?.[1];
+    const target = (trade ?? standalone)?.toUpperCase();
+    // Digit-only mentions may be amounts; qualified tickers such as 0700.HK are unambiguous.
+    if (target && target !== primary && /[A-Z]/.test(target)) return target;
+  }
+  return undefined;
+}
 
 export function parseAtwReviewArgs(argv: string[], env = process.env): ReviewCommand {
   if (argv[0] === "--resume" && argv.length === 2 && RUN_ID.test(argv[1])) return { resume: argv[1] };
@@ -44,6 +71,8 @@ export function parseAtwReviewArgs(argv: string[], env = process.env): ReviewCom
   const question = values.question?.[0]?.trim();
   if (positionals.length !== 1 || !symbol || !SYMBOL.test(symbol) || !question || values.question?.length !== 1 || (values.context?.length ?? 0) > 1)
     throw new Error(USAGE);
+  const conflict = conflictingTarget(symbol, question);
+  if (conflict) throw new Error(`主标的冲突：命令指定 ${symbol}，问题要求评估 ${conflict}。请统一命令和问题的主标的。`);
   const model = alias ? undefined : env.PI_MODEL?.trim() || undefined;
   return { input: { symbol, question, context: values.context?.[0], model, alias } };
 }
@@ -267,7 +296,12 @@ async function withRunLock<T>(directory: string, run: () => Promise<T>): Promise
 }
 
 function inputBrief(input: ReviewInput): string {
-  return [`股票代码：${input.symbol}`, `待评估方案：${input.question}`, ...(input.context ? [`背景：${input.context}`] : [])].join("\n");
+  return [
+    `唯一主标的：${input.symbol}（由命令指定）`,
+    "研究、拟案及审查只针对该主标的；问题、背景和报告里的其他股票只能用于对比或提供背景，不得替换主标的。",
+    `待评估方案：${input.question}`,
+    ...(input.context ? [`背景：${input.context}`] : []),
+  ].join("\n");
 }
 
 async function researchOne(expert: ResearchExpert, input: ReviewInput, cwd: string): Promise<TaskReport> {

@@ -33,7 +33,7 @@ const riskTools = ["rm_position_risk", "rm_portfolio_risk", "rm_stress_test"];
 const objection = { symbol: "TEST", verdict: "需要修改", reason: "技术报告没有支持草案中的假设" };
 const UUID = "00000000-0000-0000-0000-000000000000";
 
-function fixture() {
+function fixture(symbol = draft.symbol) {
   const root = mkdtempSync(join(tmpdir(), "atw-review-test-"));
   const worker = join(root, "worker");
   const log = join(root, "calls.jsonl");
@@ -52,6 +52,7 @@ const riskMode = recipe === "risk-management" ? process.env.RISK_APPROVAL : unde
 const review = recipe === "risk-management" ? (riskMode === "reduced" ? ${JSON.stringify(reduced)}
   : riskMode === "conditional" ? ${JSON.stringify(conditional)} : riskMode ? ${JSON.stringify(approval)} : ${JSON.stringify(veto)})
   : recipe === "red-team" ? ${JSON.stringify(objection)} : undefined;
+if (review) review.symbol = ${JSON.stringify(symbol)};
 let savedDraft;
 let savedStages;
 if (review || phase === "decision") {
@@ -66,7 +67,7 @@ if (process.env.HOLD_WORKER === phase) {
   for (let tries = 0; tries < 500 && !existsSync(${JSON.stringify(release)}); tries++) await Bun.sleep(10);
 }
 if (process.env.FAIL_WORKER === phase) process.exit(1);
-const draft = ${JSON.stringify(draft)};
+const draft = ${JSON.stringify({ ...draft, symbol })};
 if (process.env.BAD_DRAFT === "1") draft.symbol = "WRONG";
 if (riskMode) {
   const tools = ${JSON.stringify(riskTools)};
@@ -87,7 +88,7 @@ let text = recipe === "pi-run" ? JSON.stringify(draft) : recipe + " fixture repo
 if (phase === "pi-run" && process.env.DRAFT_OUTPUT !== undefined) text = process.env.DRAFT_OUTPUT;
 if (phase === "pi-run" && process.env.DRAFT_TIMEOUT === "1") await Bun.sleep(3000);
 if (phase === "decision") {
-  const decision = ${JSON.stringify(proposedDecision)};
+  const decision = ${JSON.stringify({ ...proposedDecision, symbol })};
   if (process.env.DECISION_OUTPUT === "oversized") decision.quantity = 5;
   if (process.env.DECISION_OUTPUT === "new-stop") decision.stop = 99;
   if (process.env.DECISION_OUTPUT === "other-symbol") decision.symbol = "OTHER";
@@ -174,6 +175,76 @@ test("ATW accepts one stock and one question, or exact resume syntax", () => {
     ["TEST", "-q", "方案", "-q", "另一个方案"], ["../TEST", "-q", "方案"], ["--resume", "../file"], ["--resume", UUID, "TEST"]]) {
     expect(() => parseAtwReviewArgs(invalid, {})).toThrow();
   }
+});
+
+const conflictingQuestion = "TSLA 现在有没有值得评估的做多方案？";
+const comparisonQuestion = "评估 NVDA，并用 TSLA 作对比";
+
+test("ATW distinguishes explicit trade targets from comparison and background mentions", () => {
+  for (const [question, other] of [
+    [conflictingQuestion, "TSLA"],
+    ["请评估 tsla 的做多方案", "TSLA"],
+    ["买入 TSLA 吗？", "TSLA"],
+    ["请评估 0700.HK 的做空计划", "0700.HK"],
+    ["BRK-B 目前是否适合做多？", "BRK-B"],
+    ["评估 NVDA；评估 TSLA", "TSLA"],
+  ]) {
+    expect(() => parseAtwReviewArgs(["NVDA", "-q", question], {})).toThrow(`命令指定 NVDA，问题要求评估 ${other}`);
+  }
+  for (const question of [
+    comparisonQuestion,
+    "用 TSLA 作对比，评估 NVDA",
+    "评估 TSLA，作为 NVDA 的对比基准",
+    "评估 TSLA 对 NVDA 的影响",
+    "评估 TSLA 的财报对 NVDA 的影响",
+    "NVDA 做多方案，TSLA 仅作背景",
+    "不要买入 TSLA；评估 NVDA",
+  ]) {
+    expect(parseAtwReviewArgs(["NVDA", "-q", question], {})).toMatchObject({ input: { symbol: "NVDA", question } });
+  }
+});
+
+test("just review --atw rejects an explicit conflict before a run is created or a worker is called", () => {
+  const f = fixture();
+  try {
+    const rejected = f.run(["--atw", "NVDA", "-q", conflictingQuestion]);
+    expect(rejected.code).not.toBe(0);
+    expect(rejected.err).toContain("命令指定 NVDA，问题要求评估 TSLA");
+    expect(rejected.err).toContain("请统一命令和问题的主标的");
+    expect(callsOf(f)).toEqual([]);
+    expect(existsSync(join(f.root, ".atw-review"))).toBe(false);
+  } finally { f.close(); }
+});
+
+test("just review --atw keeps NVDA as the only target when TSLA is a comparison, including on resume", () => {
+  const f = fixture("NVDA");
+  try {
+    const first = f.run(["--atw", "NVDA", "-q", comparisonQuestion, "--context", "关注 TSLA 财报"], {
+      PI_MODEL: "fixture/model", FAIL_WORKER: "red-team", RISK_APPROVAL: "success",
+    });
+    expect(first.code).not.toBe(0);
+    expect(first.err).toContain("缺少反方审查员");
+    const id = runId(first.out);
+    const before = f.artifacts(id);
+    expect(JSON.parse(before.input)).toMatchObject({ symbol: "NVDA", question: comparisonQuestion });
+    expect(JSON.parse(before.draft).symbol).toBe("NVDA");
+    expect(JSON.parse(before.risk).symbol).toBe("NVDA");
+    expect(callsOf(f)).toEqual(allCalls);
+    const resumed = f.run(resume(id));
+    expect(resumed.code).toBe(0);
+    expect(resumed.out).toContain("ATW 决议（仅供评估）：NVDA 采纳原方案");
+    expect(callsOf(f)).toEqual([...allCalls, "red-team", "decision"]);
+    for (const { flags } of f.calls()) {
+      const request = flags.at(-1)!;
+      expect(request.match(/^唯一主标的：.*$/m)?.[0]).toBe("唯一主标的：NVDA（由命令指定）");
+      expect(request).toContain("其他股票只能用于对比或提供背景");
+      expect(request).toContain(comparisonQuestion);
+    }
+    const complete = f.artifacts(id);
+    expect(complete).toMatchObject(before);
+    expect(JSON.parse(complete.redteam).symbol).toBe("NVDA");
+    expect(JSON.parse(complete.decision).draft.symbol).toBe("NVDA");
+  } finally { f.close(); }
 });
 
 test("ATW rejects mismatched, incomplete and out-of-budget drafts", () => {
