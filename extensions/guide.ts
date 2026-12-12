@@ -82,7 +82,9 @@ export default function guideExtension(pi: ExtensionAPI) {
     description: "使用说明：成员、命令、换模型、例子（不经过模型）",
     handler: async (_args, ctx) => {
       try {
-        pi.appendEntry(ENTRY, { markdown: readFileSync(join(ROOT, "README.md"), "utf8") });
+        const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+        const separator = readme.endsWith("\n") ? "\n" : "\n\n";
+        pi.appendEntry(ENTRY, { markdown: `${readme}${separator}项目链接：https://github.com/aicoder2048/pi-stock-investment` });
       } catch (e) {
         ctx.ui.notify(`读不到 README.md：${(e as Error).message}`, "error");
       }

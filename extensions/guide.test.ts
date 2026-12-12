@@ -1,11 +1,40 @@
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { existsSync, readFileSync } from "node:fs";
 import guideExtension, { doctorMarkdown, unknownCommand } from "./guide";
 
 test("registers /guide and /doctor, no tools", () => {
   const cmds: string[] = [];
   guideExtension({ registerCommand: (n: string) => cmds.push(n), registerTool: () => cmds.push("TOOL"), registerEntryRenderer() {}, appendEntry() {}, on() {} } as any);
   expect(cmds).toEqual(["guide", "doctor"]);
+});
+
+test("/guide keeps the README and displays the project link on its own final line", async () => {
+  type Handler = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
+  const handlers = new Map<string, Handler>();
+  const entries: { markdown: string }[] = [];
+  const notifications: string[] = [];
+  guideExtension({
+    registerCommand(name: string, command: { handler: Handler }) {
+      handlers.set(name, command.handler);
+    },
+    registerEntryRenderer() {},
+    appendEntry(_type: string, data: { markdown: string }) {
+      entries.push(data);
+    },
+    on() {},
+  } as unknown as ExtensionAPI);
+
+  await handlers.get("guide")!("", {
+    ui: { notify(message: string) { notifications.push(message); } },
+  } as Parameters<Handler>[1]);
+
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  expect(notifications).toEqual([]);
+  expect(entries).toHaveLength(1);
+  const markdown = entries[0].markdown;
+  expect(markdown.startsWith(readme)).toBe(true);
+  expect(markdown.split("\n").at(-1)).toBe("项目链接：https://github.com/aicoder2048/pi-stock-investment");
 });
 
 test("doctor output becomes a markdown list; failures get a hint", () => {
