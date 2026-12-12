@@ -23,6 +23,8 @@ function fixture() {
   const log = join(root, "calls.jsonl");
   const ready = join(root, "worker-ready");
   const release = join(root, "release-worker");
+  const agentDir = join(root, "pi-agent");
+  mkdirSync(agentDir);
   mkdirSync(join(root, "scripts"));
   symlinkSync(review, join(root, "scripts", "review.ts"));
   writeFileSync(worker, `#!/usr/bin/env bun
@@ -42,9 +44,20 @@ console.log(JSON.stringify({ type: "agent_end", messages: [{ role: "assistant", 
   const env = {
     PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}`, COMMITTEE_JUST: worker,
     COMMITTEE_VOICE: "off", COMMITTEE_NOTIFY: "off", COMMITTEE_TIMEOUT_S: "10", REVIEW_TIMEOUT_S: "10",
+    PI_CODING_AGENT_DIR: agentDir,
   };
   return {
     root, env, ready, release,
+    setPiSettings(settings: Record<string, unknown>) {
+      writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings));
+    },
+    savedModel(id: string): string | undefined {
+      const db = new Database(join(root, ".atw-review", id, "state.sqlite"), { readonly: true });
+      try {
+        const row = db.query<{ payload: string }, []>("SELECT payload FROM artifacts WHERE stage = 'input'").get();
+        return row ? (JSON.parse(row.payload) as { model?: string }).model : undefined;
+      } finally { db.close(); }
+    },
     run(args: string[], overrides: Record<string, string> = {}) {
       const r = spawnSync("just", ["--no-dotenv", "--justfile", justfile, "--working-directory", root, "review", ...args], {
         cwd: root, env: { ...env, ...overrides }, encoding: "utf8", timeout: 5_000,
@@ -78,7 +91,7 @@ const callsOf = (f: ReturnType<typeof fixture>) => f.calls().map(({ recipe }) =>
 
 test("ATW accepts one stock and one question, or exact resume syntax", () => {
   expect(parseAtwReviewArgs(["brk-b", "--question", "方案"], { REVIEW_MODEL: "openai" })).toEqual({
-    input: { symbol: "BRK-B", question: "方案", context: undefined, model: "", alias: "openai" },
+    input: { symbol: "BRK-B", question: "方案", context: undefined, model: undefined, alias: "openai" },
   });
   expect(parseAtwReviewArgs(["0700.hk", "-q", "方案"], { PI_MODEL: "fixture/model" })).toMatchObject({ input: { symbol: "0700.HK", model: "fixture/model" } });
   expect(parseAtwReviewArgs(["--resume", UUID], { REVIEW_MODEL: "ignored" })).toEqual({ resume: UUID });
@@ -106,8 +119,11 @@ test("just review --atw persists independent reports, then drafts without tools,
     expect(f.stages(id)).toEqual(["draft", "fundamental", "input", "news", "technical"]);
     expect(callsOf(f)).toEqual(allCalls);
     const calls = f.calls();
+    const chosen = f.savedModel(id) ?? "";
+    expect(chosen).toMatch(/^openai-codex\/.+$/);
     for (const [index, call] of calls.entries()) {
-      expect(call.flags[0]).toBe("openai");
+      expect(call.model).toBe(chosen);
+      expect(call.flags[0]).toBe("--no-session");
       expect(call.flags).toContain("--no-builtin-tools");
       expect(call.flags).toContain("--no-skills");
       expect(call.flags).toContain("--no-mcp");
@@ -144,6 +160,42 @@ test("just review --atw resumes only missing work with its saved model after wor
   } finally { f.close(); }
 });
 
+test("just review --atw pins the actual Pi default before any work and ignores default changes on resume", () => {
+  const f = fixture();
+  try {
+    f.setPiSettings({ defaultProvider: "fixture", defaultModel: "initial", enabledModels: ["other/model", "fixture/initial"] });
+    const first = f.run(start, { FAIL_WORKER: "fundamental-analysis" });
+    expect(first.code).not.toBe(0);
+    expect(first.err).toContain("基本面分析师未交付有效报告");
+    const id = runId(first.out);
+    expect(f.savedModel(id)).toBe("fixture/initial");
+    expect(f.stages(id)).toEqual(["input", "technical"]);
+    f.setPiSettings({ defaultProvider: "changed", defaultModel: "replacement" });
+    const resumed = f.run(resume(id));
+    expect(resumed.code).toBe(0);
+    expect(resumed.out).toContain("复用研究：技术分析师");
+    expect(resumed.out).toContain("已保存方案草案");
+    expect(callsOf(f)).toEqual(["technical-analysis", "fundamental-analysis", "fundamental-analysis", "news-analysis", "pi-run"]);
+    expect([...new Set(f.calls().map(({ model }) => model))]).toEqual(["fixture/initial"]);
+  } finally { f.close(); }
+});
+
+test("unresolved or disallowed models fail before creating a run or calling an expert", () => {
+  const f = fixture();
+  try {
+    expect(f.run(start).err).toContain("请显式设置 PI_MODEL=provider/model");
+    f.setPiSettings({ defaultModel: "incomplete" });
+    expect(f.run(start).err).toContain("请显式设置 PI_MODEL=provider/model");
+    f.setPiSettings({ defaultProvider: "fixture", defaultModel: "one", enabledModels: ["other/*"] });
+    expect(f.run(start).err).toContain("请显式设置 PI_MODEL=provider/model");
+    f.setPiSettings({ defaultProvider: "anthropic", defaultModel: "disallowed" });
+    expect(f.run(start).err).toContain("不使用 anthropic/* 模型");
+    expect(f.run(start, { PI_MODEL: "unqualified" }).err).toContain("请显式设置 PI_MODEL=provider/model");
+    expect(f.calls()).toEqual([]);
+    expect(existsSync(join(f.root, ".atw-review"))).toBe(false);
+  } finally { f.close(); }
+});
+
 test("invalid ATW invocation or unknown run never calls an expert", () => {
   const f = fixture();
   try {
@@ -157,6 +209,7 @@ test("invalid ATW invocation or unknown run never calls an expert", () => {
 
 test("a competing process cannot advance an active run, and a killed process releases the lock", async () => {
   const f = fixture();
+  f.setPiSettings({ defaultProvider: "fixture", defaultModel: "concurrency" });
   const child = Bun.spawn([process.execPath, "--no-env-file", review, ...start], {
     cwd: f.root, env: { ...f.env, HOLD_WORKER: "fundamental-analysis" }, stdout: "pipe", stderr: "pipe",
   });

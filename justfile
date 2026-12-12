@@ -3,6 +3,8 @@ set positional-arguments
 set dotenv-load
 
 ollama_model := "qwen4-35b-a3b-obliterated-1m:latest"
+deepseek_model := "deepseek/deepseek-flash"
+openai_model := "openai-codex/gpt-6.2-sol"
 
 # Model for the PM and every expert (they inherit it). Default: pi's own default model
 # (defaultProvider/defaultModel in ~/.pi/agent/settings.json, i.e. what pi is logged into).
@@ -205,8 +207,8 @@ pi-run *args:
     set -euo pipefail
     case "${1:-}" in
       ollama|local) PI_MODEL="ollama/{{ollama_model}}"; shift ;;
-      deepseek)     PI_MODEL="deepseek/deepseek-flash"; shift ;;
-      openai|codex) PI_MODEL="openai-codex/gpt-6.2-sol"; shift ;;
+      deepseek)     PI_MODEL="{{deepseek_model}}"; shift ;;
+      openai|codex) PI_MODEL="{{openai_model}}"; shift ;;
     esac
     case "$PI_MODEL" in *anthropic/*) echo "⛔ 不使用 anthropic/* 模型（在 pi 里按 Anthropic API 计费）：$PI_MODEL" >&2; exit 1;; esac
     case "$PI_MODEL" in ollama/*) curl -sf http://localhost:11434/api/version >/dev/null || { echo "Ollama 没在运行：先 'ollama serve' 或打开 Ollama.app" >&2; exit 1; };; esac

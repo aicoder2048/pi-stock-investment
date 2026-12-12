@@ -287,7 +287,6 @@ export async function convene(
     logDir?: string;
     /** "provider/id" the workers should use; undefined = the recipe's default (PI_MODEL, else pi's own default). */
     model?: string;
-    modelAlias?: "ollama" | "deepseek" | "openai";
     /** How many experts may run at once (default 1). */
     concurrency?: number;
   },
@@ -305,8 +304,7 @@ export async function convene(
   const just = process.env.COMMITTEE_JUST || "just";
   const timeoutMs = 1000 * Number(process.env.COMMITTEE_TIMEOUT_S || 900);
   const thinking = process.env.COMMITTEE_THINKING || "low";
-  const env = opts.model !== undefined ? { PI_MODEL: opts.model } : undefined;
-  const alias = opts.modelAlias ? [opts.modelAlias] : [];
+  const env = opts.model ? { PI_MODEL: opts.model } : undefined;
   const results: (TaskReport | undefined)[] = new Array(tasks.length);
   let started = 0;
 
@@ -315,7 +313,7 @@ export async function convene(
     const ex = EXPERTS[task.expert];
     opts.onProgress?.(`正在请${ex.name}分析（第 ${++started}/${tasks.length} 份任务书）…`);
     opts.onEvent?.({ kind: "start", index: i, task });
-    const result = await runProcess(just, [ex.recipe, ...alias, ...WORKER_FLAGS, "--thinking", thinking, "-p", task.request], {
+    const result = await runProcess(just, [ex.recipe, ...WORKER_FLAGS, "--thinking", thinking, "-p", task.request], {
       cwd: opts.cwd,
       timeoutMs,
       signal: opts.signal,

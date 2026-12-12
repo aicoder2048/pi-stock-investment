@@ -1,7 +1,10 @@
 import { Database } from "bun:sqlite";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { convene, EXPERTS, parseWorkerEvents, runProcess, WORKER_FLAGS, type TaskReport } from "./committee";
 
@@ -12,16 +15,18 @@ type Alias = typeof ALIASES[number];
 const SYMBOL = /^[A-Z0-9]{1,10}(?:\.[A-Z0-9]{1,6}|-[A-Z])?$/;
 const RUN_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const USAGE = '用法：just review --atw [模型别名] 股票代码 -q "待评估方案" [--context "背景"]，或 just review --atw --resume RUN_ID';
+const MODEL_HELP = "无法确定 ATW 模型，请显式设置 PI_MODEL=provider/model 或选择模型别名。";
+const JUSTFILE = fileURLToPath(new URL("../justfile", import.meta.url));
 
 interface ReviewInput {
   symbol: string;
   question: string;
   context?: string;
   model: string;
-  alias?: Alias;
 }
 
-type ReviewCommand = { input: ReviewInput } | { resume: string };
+type PendingInput = Omit<ReviewInput, "model"> & { model?: string; alias?: Alias };
+type ReviewCommand<T = PendingInput> = { input: T } | { resume: string };
 
 export function parseAtwReviewArgs(argv: string[], env = process.env): ReviewCommand {
   if (argv[0] === "--resume" && argv.length === 2 && RUN_ID.test(argv[1])) return { resume: argv[1] };
@@ -39,9 +44,67 @@ export function parseAtwReviewArgs(argv: string[], env = process.env): ReviewCom
   const question = values.question?.[0]?.trim();
   if (positionals.length !== 1 || !symbol || !SYMBOL.test(symbol) || !question || values.question?.length !== 1 || (values.context?.length ?? 0) > 1)
     throw new Error(USAGE);
-  const model = requested ? "" : (env.PI_MODEL ?? "");
-  if (model.startsWith("anthropic/")) throw new Error("不使用 anthropic/* 模型");
+  const model = alias ? undefined : env.PI_MODEL?.trim() || undefined;
   return { input: { symbol, question, context: values.context?.[0], model, alias } };
+}
+
+function modelId(value: unknown): string {
+  // Require a fully qualified reference, not a Pi glob or short search pattern. Local model tags can include a colon.
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:+@-]*)+$/.test(value)) throw new Error(MODEL_HELP);
+  if (/(?:^|\/)anthropic\//i.test(value)) throw new Error("不使用 anthropic/* 模型");
+  return value;
+}
+
+interface PiModelSettings {
+  defaultProvider?: unknown;
+  defaultModel?: unknown;
+  enabledModels?: unknown;
+}
+
+function readModelSettings(path: string): PiModelSettings {
+  try {
+    const settings: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (settings && typeof settings === "object" && !Array.isArray(settings)) return settings;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
+  }
+  throw new Error(MODEL_HELP);
+}
+
+function hasModelScope(value: unknown): boolean {
+  return value !== undefined && !(Array.isArray(value) && value.length === 0);
+}
+
+function defaultModel(root: string, env: NodeJS.ProcessEnv): string {
+  const home = homedir();
+  const path = env.PI_CODING_AGENT_DIR;
+  const dir = path === "~" ? home : path?.startsWith("~/") ? join(home, path.slice(2)) : path ? resolve(root, path) : join(home, ".pi", "agent");
+  const project = readModelSettings(join(root, ".pi", "settings.json"));
+  const global = readModelSettings(join(dir, "settings.json"));
+  // Project overrides depend on trust. Without an explicit model, only pin an unambiguous global default.
+  if (project.defaultProvider !== undefined || project.defaultModel !== undefined || project.enabledModels !== undefined) throw new Error(MODEL_HELP);
+  const { defaultProvider, defaultModel: model, enabledModels } = global;
+  if (typeof defaultProvider !== "string" || typeof model !== "string" || defaultProvider.includes("/")) throw new Error(MODEL_HELP);
+  const reference = modelId(`${defaultProvider.trim()}/${model.trim()}`);
+  // Pi prefers the saved default when it is explicitly in scope; otherwise it can choose another model.
+  if (hasModelScope(enabledModels) && !(Array.isArray(enabledModels) && enabledModels.includes(reference))) throw new Error(MODEL_HELP);
+  return reference;
+}
+
+function aliasModel(alias: Alias, root: string): string {
+  let configured: string;
+  try {
+    // Share the values used by just pi-run. Save the model, not an alias that can change on resume.
+    configured = execFileSync("just", ["--no-dotenv", "--justfile", JUSTFILE, "--evaluate", `${alias}_model`], {
+      cwd: root, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch { throw new Error(MODEL_HELP); }
+  return modelId(alias === "ollama" ? `ollama/${configured}` : configured);
+}
+
+function pinInput(input: PendingInput, root: string, env: NodeJS.ProcessEnv): ReviewInput {
+  const { alias, model, ...fields } = input;
+  return { ...fields, model: alias ? aliasModel(alias, root) : model ? modelId(model) : defaultModel(root, env) };
 }
 
 interface Draft {
@@ -97,7 +160,7 @@ function inputBrief(input: ReviewInput): string {
 
 async function researchOne(expert: ResearchExpert, input: ReviewInput, cwd: string): Promise<TaskReport> {
   const [report] = await convene([{ expert, request: `${inputBrief(input)}\n请独立研究，不起草交易方案。附关键证据、数据日期与风险。` }], {
-    cwd, model: input.model, modelAlias: input.alias,
+    cwd, model: input.model,
   });
   if (!report?.result.ok || !report.report.trim()) throw new Error(`${EXPERTS[expert].name}未交付有效报告`);
   return report;
@@ -111,15 +174,14 @@ async function buildDraft(input: ReviewInput, reports: TaskReport[], cwd: string
     inputBrief(input),
     ...reports.map((r) => `${EXPERTS[r.task.expert].name}报告：\n${r.report}`),
   ].join("\n\n");
-  const result = await runProcess(process.env.COMMITTEE_JUST || "just", ["pi-run", ...(input.alias ? [input.alias] : []),
-    ...WORKER_FLAGS, "-p", prompt], { cwd, timeoutMs: 1000 * Number(process.env.REVIEW_TIMEOUT_S || 1800), env: { PI_MODEL: input.model } });
+  const result = await runProcess(process.env.COMMITTEE_JUST || "just", ["pi-run", ...WORKER_FLAGS, "-p", prompt], { cwd, timeoutMs: 1000 * Number(process.env.REVIEW_TIMEOUT_S || 1800), env: { PI_MODEL: input.model } });
   if (!result.ok) throw new Error("主席拟案调用失败");
   const output = parseWorkerEvents(result.stdout);
   if (output.error || !output.report) throw new Error("主席没有返回草案");
   return parseAtwDraft(output.report, input.symbol);
 }
 
-async function advance(command: ReviewCommand, root: string): Promise<void> {
+async function advance(command: ReviewCommand<ReviewInput>, root: string): Promise<void> {
   const id = "resume" in command ? command.resume : randomUUID();
   const base = join(root, ".atw-review");
   const directory = join(base, id);
@@ -144,6 +206,8 @@ async function advance(command: ReviewCommand, root: string): Promise<void> {
       if ("input" in command) save("input", command.input);
       const input = load<ReviewInput>("input");
       if (!input) throw new Error("ATW 运行缺少已保存输入");
+      if (!input.model) throw new Error("该运行未保存实际模型；请用显式模型启动新运行，不会按当前默认模型续跑旧记录。");
+      modelId(input.model);
       console.log(`ATW 运行：${id}\n恢复命令：just review --atw --resume ${id}`);
       const reports: TaskReport[] = [];
       for (const expert of RESEARCH) {
@@ -170,8 +234,11 @@ async function advance(command: ReviewCommand, root: string): Promise<void> {
 }
 
 export async function runAtwReviewCli(argv: string[], root: string): Promise<number> {
-  let command: ReviewCommand;
-  try { command = parseAtwReviewArgs(argv); } catch (e) {
+  let command: ReviewCommand<ReviewInput>;
+  try {
+    const parsed = parseAtwReviewArgs(argv);
+    command = "resume" in parsed ? parsed : { input: pinInput(parsed.input, root, process.env) };
+  } catch (e) {
     console.error(`ATW 参数错误：${(e as Error).message}\n${USAGE}`);
     return 2;
   }
