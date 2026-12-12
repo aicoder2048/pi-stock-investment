@@ -179,6 +179,11 @@ options-volume days="380":
 doctor:
     @bash scripts/doctor.sh
 
+[group('5 维护')]
+[doc('ATW 离线演示：首次生成模拟决议，再次运行复用结果')]
+atw-demo:
+    @bun --no-env-file scripts/atw-demo.ts
+
 # Run the tests + type check (TA_LIVE=1 just test also hits Yahoo / Binance / Google News)
 [group('5 维护')]
 [doc('运行测试和类型检查（TA_LIVE=1 加上在线测试）')]
