@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseAtwDraft, parseAtwReviewArgs } from "./atw-review";
+import { parseAtwDraft, parseAtwReview, parseAtwReviewArgs } from "./atw-review";
 
 const draft = {
   symbol: "TEST", side: "long" as const, currency: "USD", entry: 100, stop: 95,
@@ -14,7 +14,16 @@ const draft = {
 const review = fileURLToPath(new URL("../scripts/review.ts", import.meta.url));
 const justfile = fileURLToPath(new URL("../justfile", import.meta.url));
 const start = ["--atw", "TEST", "-q", "固定方案", "--context", "固定背景"];
-const allCalls = ["technical-analysis", "fundamental-analysis", "news-analysis", "pi-run"];
+const researchCalls = ["technical-analysis", "fundamental-analysis", "news-analysis"];
+const prepCalls = [...researchCalls, "pi-run"];
+const reviewCalls = ["risk-management", "red-team"];
+const allCalls = [...prepCalls, ...reviewCalls];
+const draftStages = ["draft", "fundamental", "input", "news", "technical"];
+const allStages = [...draftStages, "redteam", "risk"].sort();
+const veto = { symbol: "TEST", verdict: "否决", reason: "压力测试超过限额", maxApprovedQuantity: 0 };
+const approval = { symbol: "TEST", verdict: "批准", reason: "三项风险评估通过", maxApprovedQuantity: draft.quantity };
+const riskTools = ["rm_position_risk", "rm_portfolio_risk", "rm_stress_test"];
+const objection = { symbol: "TEST", verdict: "需要修改", reason: "技术报告没有支持草案中的假设" };
 const UUID = "00000000-0000-0000-0000-000000000000";
 
 function fixture() {
@@ -28,9 +37,21 @@ function fixture() {
   mkdirSync(join(root, "scripts"));
   symlinkSync(review, join(root, "scripts", "review.ts"));
   writeFileSync(worker, `#!/usr/bin/env bun
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 const [recipe, ...flags] = process.argv.slice(2);
-appendFileSync(${JSON.stringify(log)}, JSON.stringify({ recipe, flags, model: process.env.PI_MODEL }) + "\\n");
+const riskMode = recipe === "risk-management" ? process.env.RISK_APPROVAL : undefined;
+const review = recipe === "risk-management" ? (riskMode ? ${JSON.stringify(approval)} : ${JSON.stringify(veto)})
+  : recipe === "red-team" ? ${JSON.stringify(objection)} : undefined;
+let savedDraft;
+let savedStages;
+if (review) {
+  const [id] = readdirSync(".atw-review");
+  using db = new Database(".atw-review/" + id + "/state.sqlite", { readonly: true });
+  savedDraft = db.query("SELECT payload FROM artifacts WHERE stage = 'draft'").get()?.payload;
+  savedStages = db.query("SELECT stage FROM artifacts ORDER BY stage").all().map(({ stage }) => stage);
+}
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ recipe, flags, model: process.env.PI_MODEL, savedDraft, savedStages }) + "\\n");
 if (process.env.HOLD_WORKER === recipe) {
   writeFileSync(${JSON.stringify(ready)}, "ready");
   for (let tries = 0; tries < 500 && !existsSync(${JSON.stringify(release)}); tries++) await Bun.sleep(10);
@@ -38,8 +59,30 @@ if (process.env.HOLD_WORKER === recipe) {
 if (process.env.FAIL_WORKER === recipe) process.exit(1);
 const draft = ${JSON.stringify(draft)};
 if (process.env.BAD_DRAFT === "1") draft.symbol = "WRONG";
-const text = recipe === "pi-run" ? JSON.stringify(draft) : recipe + " fixture report";
-console.log(JSON.stringify({ type: "agent_end", messages: [{ role: "assistant", content: [{ type: "text", text }] }] }));
+if (riskMode) {
+  const tools = ${JSON.stringify(riskTools)};
+  for (const toolName of tools) {
+    const { symbol, side, entry, stop, quantity, holdingDays } = draft;
+    const last = toolName === "rm_stress_test";
+    const trade = { symbol, side, entry, stop, quantity: last && riskMode === "wrong-draft" ? quantity + 1 : quantity };
+    const args = toolName === "rm_position_risk" ? { ...trade, holding_days: holdingDays } : { proposed: trade };
+    const toolCallId = toolName + "-call";
+    console.log(JSON.stringify({ type: "tool_execution_start", toolName, toolCallId, args }));
+    if (last && riskMode === "start-only") continue;
+    const isError = last && riskMode === "tool-error";
+    const text = isError ? "fixture tool error" : last && riskMode === "empty-result" ? " " : "fixture result: " + toolName;
+    console.log(JSON.stringify({ type: "tool_execution_end", toolName, toolCallId, isError, result: { content: [{ type: "text", text }] } }));
+  }
+}
+let text = recipe === "pi-run" ? JSON.stringify(draft) : recipe + " fixture report";
+if (review) text += "\\n\\n\`\`\`json\\n" + JSON.stringify(review) + "\\n\`\`\`";
+const failure = process.env.BREAK_REVIEWER === recipe ? process.env.REVIEW_FAILURE : undefined;
+if (failure === "timeout") await Bun.sleep(3000);
+if (failure === "blank") text = "   ";
+if (failure === "malformed") text = "审查报告没有机器可读结论";
+const stopReason = failure === "model-error" ? "error" : "stop";
+console.log(JSON.stringify({ type: "agent_end", messages: [{ role: "assistant", stopReason, content: [{ type: "text", text }] }] }));
+if (failure === "exit") process.exit(1);
 `, { mode: 0o700 });
   const env = {
     PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}`, COMMITTEE_JUST: worker,
@@ -65,13 +108,20 @@ console.log(JSON.stringify({ type: "agent_end", messages: [{ role: "assistant", 
       if (r.error) throw r.error;
       return { code: r.status, out: r.stdout, err: r.stderr };
     },
-    calls(): { recipe: string; flags: string[]; model: string }[] {
+    calls(): { recipe: string; flags: string[]; model: string; savedDraft?: string; savedStages?: string[] }[] {
       if (!existsSync(log)) return [];
       return readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     },
-    stages(id: string): string[] {
+    artifacts(id: string): Record<string, string> {
       const db = new Database(join(root, ".atw-review", id, "state.sqlite"), { readonly: true });
-      try { return db.query<{ stage: string }, []>("SELECT stage FROM artifacts ORDER BY stage").all().map(({ stage }) => stage); }
+      try {
+        return Object.fromEntries(db.query<{ stage: string; payload: string }, []>("SELECT stage, payload FROM artifacts ORDER BY stage").all().map(({ stage, payload }) => [stage, payload]));
+      } finally { db.close(); }
+    },
+    stages(id: string): string[] { return Object.keys(this.artifacts(id)); },
+    replaceRisk(id: string, value: Record<string, unknown>) {
+      const db = new Database(join(root, ".atw-review", id, "state.sqlite"));
+      try { db.query("UPDATE artifacts SET payload = ? WHERE stage = 'risk'").run(JSON.stringify(value)); }
       finally { db.close(); }
     },
     close() { rmSync(root, { recursive: true, force: true }); },
@@ -109,14 +159,20 @@ test("ATW rejects mismatched, incomplete and out-of-budget drafts", () => {
   expect(() => parseAtwDraft('{"missing":"缺少进场依据"}', "TEST")).toThrow("缺少进场依据");
 });
 
-test("just review --atw persists independent reports, then drafts without tools, and reuses the draft", () => {
+test("just review --atw persists reports and a tool-free draft before both reviews, then replays without workers", () => {
   const f = fixture();
   try {
     const first = f.run(start, { REVIEW_MODEL: "openai" });
     expect(first.code).toBe(0);
-    expect(first.out).toContain("方案草案（尚未审查，未生成决议）");
+    expect(first.out).toContain("风控与反方审查已完成；本阶段未生成决议。");
+    expect(first.out).toContain(`风险经理：${veto.verdict}。依据：${veto.reason}`);
+    expect(first.out).toContain(`反方审查员：${objection.verdict}。依据：${objection.reason}`);
     const id = runId(first.out);
-    expect(f.stages(id)).toEqual(["draft", "fundamental", "input", "news", "technical"]);
+    const artifacts = f.artifacts(id);
+    expect(f.stages(id)).toEqual(allStages);
+    expect(JSON.parse(artifacts.risk)).toMatchObject(veto);
+    expect(JSON.parse(artifacts.redteam)).toMatchObject(objection);
+    expect(JSON.parse(artifacts.redteam).report).toContain("red-team fixture report");
     expect(callsOf(f)).toEqual(allCalls);
     const calls = f.calls();
     const chosen = f.savedModel(id) ?? "";
@@ -128,15 +184,25 @@ test("just review --atw persists independent reports, then drafts without tools,
       expect(call.flags).toContain("--no-skills");
       expect(call.flags).toContain("--no-mcp");
       expect(call.flags.at(-1)).toContain("固定背景");
-      for (const report of allCalls.slice(0, 3)) {
-        if (index < 3) expect(call.flags.at(-1)).not.toContain(`${report} fixture report`);
-        else expect(call.flags.at(-1)).toContain(`${report} fixture report`);
+      const request = call.flags.at(-1);
+      for (const report of researchCalls) {
+        if (call.recipe === "pi-run" || call.recipe === "red-team") expect(request).toContain(`${report} fixture report`);
+        else expect(request).not.toContain(`${report} fixture report`);
       }
+      if (index >= prepCalls.length) {
+        expect(call.savedDraft).toBe(artifacts.draft);
+        expect(call.savedStages?.filter((stage) => stage !== "risk")).toEqual(draftStages);
+        expect(request?.split("\n").find((line) => line.startsWith("已保存草案："))).toBe(`已保存草案：${artifacts.draft}`);
+      }
+      if (call.recipe === "red-team") expect(request).toContain("附件：专家报告原文");
     }
     const replay = f.run(resume(id));
     expect(replay.code).toBe(0);
     expect(replay.out).toContain("复用已保存方案草案");
+    expect(replay.out).toContain("复用已保存审查：风险经理");
+    expect(replay.out).toContain("复用已保存审查：反方审查员");
     expect(callsOf(f)).toEqual(allCalls);
+    expect(f.artifacts(id)).toEqual(artifacts);
   } finally { f.close(); }
 });
 
@@ -148,17 +214,120 @@ test("just review --atw resumes only missing work with its saved model after wor
     expect(first.err).toContain("基本面分析师未交付有效报告");
     const id = runId(first.out);
     expect(f.stages(id)).toEqual(["input", "technical"]);
+    expect(callsOf(f)).toEqual(researchCalls.slice(0, 2));
     const bad = f.run(resume(id), { PI_MODEL: "fixture/changed", REVIEW_MODEL: "ignored", BAD_DRAFT: "1" });
     expect(bad.code).not.toBe(0);
     expect(bad.err).toContain("同标的");
     expect(f.stages(id)).toEqual(["fundamental", "input", "news", "technical"]);
+    expect(callsOf(f)).toEqual([...researchCalls.slice(0, 2), ...prepCalls.slice(1)]);
     const finished = f.run(resume(id), { PI_MODEL: "fixture/changed" });
     expect(finished.code).toBe(0);
     expect(finished.out).toContain("未生成决议");
-    expect(callsOf(f)).toEqual(["technical-analysis", "fundamental-analysis", "fundamental-analysis", "news-analysis", "pi-run", "pi-run"]);
+    expect(callsOf(f)).toEqual([...researchCalls.slice(0, 2), ...prepCalls.slice(1), "pi-run", ...reviewCalls]);
     expect([...new Set(f.calls().map(({ model }) => model))]).toEqual(["fixture/original"]);
   } finally { f.close(); }
 });
+
+test("ATW validates risk verdicts, quantity caps, and conditions without defaulting to approval", () => {
+  const accepted = { ...veto, verdict: "批准", maxApprovedQuantity: draft.quantity };
+  expect(parseAtwReview("risk", JSON.stringify(accepted), draft)).toMatchObject(accepted);
+  const reduced = { ...veto, verdict: "缩仓批准", maxApprovedQuantity: 4 };
+  expect(parseAtwReview("risk", JSON.stringify(reduced), draft)).toMatchObject(reduced);
+  const conditional = { ...reduced, verdict: "有条件批准", condition: "先等事件落地" };
+  expect(parseAtwReview("risk", JSON.stringify(conditional), draft)).toMatchObject(conditional);
+  for (const invalid of [
+    { ...veto, symbol: "WRONG" }, { ...veto, reason: " " }, { ...veto, maxApprovedQuantity: 1 },
+    { ...accepted, maxApprovedQuantity: 0 }, { ...accepted, maxApprovedQuantity: 11 },
+    { ...reduced, maxApprovedQuantity: draft.quantity }, { ...conditional, condition: " " },
+    { ...veto, verdict: "未知" },
+  ]) expect(() => parseAtwReview("risk", JSON.stringify(invalid), draft)).toThrow();
+  expect(() => parseAtwReview("redteam", JSON.stringify(veto), draft)).toThrow("未知反方审查结论");
+});
+
+for (const scenario of ["tool-error", "start-only", "wrong-draft", "empty-result"]) {
+  test(`ATW refuses an approval with ${scenario} and retries only risk with verified evidence`, () => {
+    const f = fixture();
+    try {
+      const first = f.run(start, { PI_MODEL: "fixture/review", RISK_APPROVAL: scenario });
+      expect(first.code).not.toBe(0);
+      expect(first.err).toContain("缺少同一草案的成功风控工具结果：rm_stress_test");
+      expect(first.err).toContain("审查未齐：缺少风险经理；未生成决议");
+      const id = runId(first.out);
+      const checkpoint = f.artifacts(id);
+      expect(checkpoint.risk).toBeUndefined();
+      expect(JSON.parse(checkpoint.redteam)).toMatchObject(objection);
+      expect(callsOf(f)).toEqual(allCalls);
+
+      const resumed = f.run(resume(id), { RISK_APPROVAL: "success" });
+      expect(resumed.code).toBe(0);
+      expect(resumed.out).toContain("复用已保存审查：反方审查员");
+      const complete = f.artifacts(id);
+      expect(complete).toMatchObject(checkpoint);
+      const saved = JSON.parse(complete.risk);
+      expect(saved).toMatchObject(approval);
+      expect(saved.riskEvidence.receipts.map((receipt: { toolName: string }) => receipt.toolName)).toEqual(riskTools);
+      expect(callsOf(f)).toEqual([...allCalls, "risk-management"]);
+      const replay = f.run(resume(id));
+      expect(replay.code).toBe(0);
+      expect(callsOf(f)).toEqual([...allCalls, "risk-management"]);
+      expect(f.artifacts(id)).toEqual(complete);
+    } finally { f.close(); }
+  });
+}
+
+test("ATW does not resume an earlier stored approval with no verified evidence", () => {
+  const f = fixture();
+  try {
+    const first = f.run(start, { PI_MODEL: "fixture/review", RISK_APPROVAL: "success" });
+    expect(first.code).toBe(0);
+    const id = runId(first.out);
+    const checkpoint = f.artifacts(id);
+    const { riskEvidence: _, ...legacyApproval } = JSON.parse(checkpoint.risk);
+    f.replaceRisk(id, legacyApproval);
+    const retry = f.run(resume(id), { RISK_APPROVAL: "tool-error" });
+    expect(retry.code).not.toBe(0);
+    expect(retry.out).toContain("已保存的风控意见未通过同案证据校验");
+    expect(f.artifacts(id).risk).toBeUndefined();
+    expect(f.artifacts(id).redteam).toBe(checkpoint.redteam);
+    expect(callsOf(f)).toEqual([...allCalls, "risk-management"]);
+  } finally { f.close(); }
+});
+
+for (const { failed, name, stage, other, failure, error } of [
+  { failed: "risk-management", name: "风险经理", stage: "risk", other: "redteam", failure: "timeout", error: "超时" },
+  { failed: "risk-management", name: "风险经理", stage: "risk", other: "redteam", failure: "exit", error: "未交付有效报告" },
+  { failed: "red-team", name: "反方审查员", stage: "redteam", other: "risk", failure: "blank", error: "未交付有效报告" },
+  { failed: "red-team", name: "反方审查员", stage: "redteam", other: "risk", failure: "malformed", error: "审查缺少有效的结论 JSON" },
+  { failed: "risk-management", name: "风险经理", stage: "risk", other: "redteam", failure: "model-error", error: "未交付有效报告" },
+]) {
+  test(`just review --atw retries only ${failed} after ${failure}`, () => {
+    const f = fixture();
+    try {
+      const first = f.run(start, {
+        PI_MODEL: "fixture/review", BREAK_REVIEWER: failed, REVIEW_FAILURE: failure, COMMITTEE_TIMEOUT_S: "1",
+      });
+      expect(first.code).not.toBe(0);
+      expect(first.err).toContain(`${name}未完成：${error}`);
+      expect(first.err).toContain(`审查未齐：缺少${name}；未生成决议`);
+      const id = runId(first.out);
+      expect(callsOf(f)).toEqual(allCalls);
+      expect(f.stages(id)).toEqual(allStages.filter((s) => s !== stage));
+      const checkpoint = f.artifacts(id);
+      expect(JSON.parse(checkpoint[other])).toMatchObject(other === "risk" ? veto : objection);
+      const resumed = f.run(resume(id));
+      expect(resumed.code).toBe(0);
+      expect(resumed.out).toContain("风控与反方审查已完成；本阶段未生成决议。");
+      expect(callsOf(f)).toEqual([...allCalls, failed]);
+      const complete = f.artifacts(id);
+      expect(f.stages(id)).toEqual(allStages);
+      expect(complete).toMatchObject(checkpoint);
+      const replay = f.run(resume(id));
+      expect(replay.code).toBe(0);
+      expect(callsOf(f)).toEqual([...allCalls, failed]);
+      expect(f.artifacts(id)).toEqual(complete);
+    } finally { f.close(); }
+  });
+}
 
 test("just review --atw pins the actual Pi default before any work and ignores default changes on resume", () => {
   const f = fixture();
@@ -175,7 +344,7 @@ test("just review --atw pins the actual Pi default before any work and ignores d
     expect(resumed.code).toBe(0);
     expect(resumed.out).toContain("复用研究：技术分析师");
     expect(resumed.out).toContain("已保存方案草案");
-    expect(callsOf(f)).toEqual(["technical-analysis", "fundamental-analysis", "fundamental-analysis", "news-analysis", "pi-run"]);
+    expect(callsOf(f)).toEqual([...researchCalls.slice(0, 2), ...allCalls.slice(1)]);
     expect([...new Set(f.calls().map(({ model }) => model))]).toEqual(["fixture/initial"]);
   } finally { f.close(); }
 });
@@ -232,7 +401,7 @@ test("a competing process cannot advance an active run, and a killed process rel
     const resumed = f.run(resume(id));
     expect(resumed.code).toBe(0);
     expect(resumed.out).toContain("复用研究：技术分析师");
-    expect(callsOf(f)).toEqual(["technical-analysis", "fundamental-analysis", "fundamental-analysis", "news-analysis", "pi-run"]);
+    expect(callsOf(f)).toEqual([...researchCalls.slice(0, 2), ...allCalls.slice(1)]);
   } finally {
     child.kill();
     await child.exited;
