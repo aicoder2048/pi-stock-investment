@@ -154,6 +154,11 @@ strategy-validation *args:
 
 alias pi-bt := strategy-validation
 
+[group('3 专家')]
+[doc('离线规则回测：just --no-dotenv backtest ema_cross fixtures/ema-cross.json --fast 5 --slow 10')]
+backtest *args:
+    @bun --no-env-file scripts/backtest.ts "$@"
+
 # ============================================================================
 # 4. 数据
 # ============================================================================

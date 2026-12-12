@@ -20,6 +20,8 @@
     }
   },
   "include": [
-    "extensions/**/*.ts"
+    "extensions/**/*.ts",
+    "scripts/backtest.ts",
+    "scripts/backtest.test.ts"
   ]
 }
