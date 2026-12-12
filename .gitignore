@@ -12,6 +12,7 @@ journal/
 logs/
 committee-logs/
 /.atw-demo/
+/.atw-review/
 
 # personal runtime state
 portfolio.json
