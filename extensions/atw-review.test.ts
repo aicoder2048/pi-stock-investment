@@ -19,9 +19,13 @@ const prepCalls = [...researchCalls, "pi-run"];
 const reviewCalls = ["risk-management", "red-team"];
 const allCalls = [...prepCalls, ...reviewCalls];
 const draftStages = ["draft", "fundamental", "input", "news", "technical"];
-const allStages = [...draftStages, "redteam", "risk"].sort();
+const reviewStages = [...draftStages, "redteam", "risk"].sort();
+const allStages = ["decision", ...reviewStages];
 const veto = { symbol: "TEST", verdict: "否决", reason: "压力测试超过限额", maxApprovedQuantity: 0 };
 const approval = { symbol: "TEST", verdict: "批准", reason: "三项风险评估通过", maxApprovedQuantity: draft.quantity };
+const reduced = { ...approval, verdict: "缩仓批准", maxApprovedQuantity: 4 };
+const conditional = { ...reduced, verdict: "有条件批准", condition: "先等事件落地" };
+const proposedDecision = { symbol: "TEST", action: "approve", quantity: 4, reason: "在风控额度内评估原草案", redTeamResponse: "保留异议；用已审查的缩仓额度限制暴露" };
 const riskTools = ["rm_position_risk", "rm_portfolio_risk", "rm_stress_test"];
 const objection = { symbol: "TEST", verdict: "需要修改", reason: "技术报告没有支持草案中的假设" };
 const UUID = "00000000-0000-0000-0000-000000000000";
@@ -40,23 +44,25 @@ function fixture() {
 import { Database } from "bun:sqlite";
 import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 const [recipe, ...flags] = process.argv.slice(2);
+const phase = recipe === "pi-run" && flags.at(-1)?.startsWith("你是投委会主席，本阶段只作决议") ? "decision" : recipe;
 const riskMode = recipe === "risk-management" ? process.env.RISK_APPROVAL : undefined;
-const review = recipe === "risk-management" ? (riskMode ? ${JSON.stringify(approval)} : ${JSON.stringify(veto)})
+const review = recipe === "risk-management" ? (riskMode === "reduced" ? ${JSON.stringify(reduced)}
+  : riskMode === "conditional" ? ${JSON.stringify(conditional)} : riskMode ? ${JSON.stringify(approval)} : ${JSON.stringify(veto)})
   : recipe === "red-team" ? ${JSON.stringify(objection)} : undefined;
 let savedDraft;
 let savedStages;
-if (review) {
+if (review || phase === "decision") {
   const [id] = readdirSync(".atw-review");
   using db = new Database(".atw-review/" + id + "/state.sqlite", { readonly: true });
   savedDraft = db.query("SELECT payload FROM artifacts WHERE stage = 'draft'").get()?.payload;
   savedStages = db.query("SELECT stage FROM artifacts ORDER BY stage").all().map(({ stage }) => stage);
 }
-appendFileSync(${JSON.stringify(log)}, JSON.stringify({ recipe, flags, model: process.env.PI_MODEL, savedDraft, savedStages }) + "\\n");
-if (process.env.HOLD_WORKER === recipe) {
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ recipe, phase, flags, model: process.env.PI_MODEL, savedDraft, savedStages }) + "\\n");
+if (process.env.HOLD_WORKER === phase) {
   writeFileSync(${JSON.stringify(ready)}, "ready");
   for (let tries = 0; tries < 500 && !existsSync(${JSON.stringify(release)}); tries++) await Bun.sleep(10);
 }
-if (process.env.FAIL_WORKER === recipe) process.exit(1);
+if (process.env.FAIL_WORKER === phase) process.exit(1);
 const draft = ${JSON.stringify(draft)};
 if (process.env.BAD_DRAFT === "1") draft.symbol = "WRONG";
 if (riskMode) {
@@ -75,6 +81,14 @@ if (riskMode) {
   }
 }
 let text = recipe === "pi-run" ? JSON.stringify(draft) : recipe + " fixture report";
+if (phase === "decision") {
+  const decision = ${JSON.stringify(proposedDecision)};
+  if (process.env.DECISION_OUTPUT === "oversized") decision.quantity = 5;
+  if (process.env.DECISION_OUTPUT === "new-stop") decision.stop = 99;
+  if (process.env.DECISION_OUTPUT === "other-symbol") decision.symbol = "OTHER";
+  if (process.env.DECISION_OUTPUT === "no-reply") decision.redTeamResponse = " ";
+  text = JSON.stringify(decision);
+}
 if (review) text += "\\n\\n\`\`\`json\\n" + JSON.stringify(review) + "\\n\`\`\`";
 const failure = process.env.BREAK_REVIEWER === recipe ? process.env.REVIEW_FAILURE : undefined;
 if (failure === "timeout") await Bun.sleep(3000);
@@ -108,7 +122,7 @@ if (failure === "exit") process.exit(1);
       if (r.error) throw r.error;
       return { code: r.status, out: r.stdout, err: r.stderr };
     },
-    calls(): { recipe: string; flags: string[]; model: string; savedDraft?: string; savedStages?: string[] }[] {
+    calls(): { recipe: string; phase: string; flags: string[]; model: string; savedDraft?: string; savedStages?: string[] }[] {
       if (!existsSync(log)) return [];
       return readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     },
@@ -124,6 +138,12 @@ if (failure === "exit") process.exit(1);
       try { db.query("UPDATE artifacts SET payload = ? WHERE stage = 'risk'").run(JSON.stringify(value)); }
       finally { db.close(); }
     },
+    blockDecisionSave(id: string, blocked: boolean) {
+      using db = new Database(join(root, ".atw-review", id, "state.sqlite"));
+      db.exec(blocked
+        ? `CREATE TRIGGER block_decision BEFORE INSERT ON artifacts WHEN NEW.stage = 'decision' BEGIN SELECT RAISE(ABORT, 'fixture commit failed'); END`
+        : "DROP TRIGGER block_decision");
+    },
     close() { rmSync(root, { recursive: true, force: true }); },
   };
 }
@@ -137,7 +157,7 @@ function runId(output: string): string {
 
 const resume = (id: string) => ["--atw", "--resume", id];
 
-const callsOf = (f: ReturnType<typeof fixture>) => f.calls().map(({ recipe }) => recipe);
+const callsOf = (f: ReturnType<typeof fixture>) => f.calls().map(({ phase }) => phase);
 
 test("ATW accepts one stock and one question, or exact resume syntax", () => {
   expect(parseAtwReviewArgs(["brk-b", "--question", "方案"], { REVIEW_MODEL: "openai" })).toEqual({
@@ -159,12 +179,15 @@ test("ATW rejects mismatched, incomplete and out-of-budget drafts", () => {
   expect(() => parseAtwDraft('{"missing":"缺少进场依据"}', "TEST")).toThrow("缺少进场依据");
 });
 
-test("just review --atw persists reports and a tool-free draft before both reviews, then replays without workers", () => {
+test("just review --atw saves a veto decision after both reviews without asking the chair to override it", () => {
   const f = fixture();
   try {
     const first = f.run(start, { REVIEW_MODEL: "openai" });
     expect(first.code).toBe(0);
-    expect(first.out).toContain("风控与反方审查已完成；本阶段未生成决议。");
+    expect(first.out).toContain("ATW 决议已保存");
+    expect(first.out).toContain("ATW 决议（仅供评估）：TEST 不采纳原方案");
+    expect(first.out).toContain("反方意见处理：不采用原方案");
+    expect(first.out).not.toContain("建议：");
     expect(first.out).toContain(`风险经理：${veto.verdict}。依据：${veto.reason}`);
     expect(first.out).toContain(`反方审查员：${objection.verdict}。依据：${objection.reason}`);
     const id = runId(first.out);
@@ -173,6 +196,9 @@ test("just review --atw persists reports and a tool-free draft before both revie
     expect(JSON.parse(artifacts.risk)).toMatchObject(veto);
     expect(JSON.parse(artifacts.redteam)).toMatchObject(objection);
     expect(JSON.parse(artifacts.redteam).report).toContain("red-team fixture report");
+    expect(JSON.parse(artifacts.decision)).toMatchObject({
+      action: "reject", quantity: 0, draft, risk: { verdict: veto.verdict, reason: veto.reason }, redteam: { verdict: objection.verdict, reason: objection.reason },
+    });
     expect(callsOf(f)).toEqual(allCalls);
     const calls = f.calls();
     const chosen = f.savedModel(id) ?? "";
@@ -198,9 +224,8 @@ test("just review --atw persists reports and a tool-free draft before both revie
     }
     const replay = f.run(resume(id));
     expect(replay.code).toBe(0);
-    expect(replay.out).toContain("复用已保存方案草案");
-    expect(replay.out).toContain("复用已保存审查：风险经理");
-    expect(replay.out).toContain("复用已保存审查：反方审查员");
+    expect(replay.out).toContain("复用已保存决议");
+    expect(replay.out).toContain("ATW 决议（仅供评估）：TEST 不采纳原方案");
     expect(callsOf(f)).toEqual(allCalls);
     expect(f.artifacts(id)).toEqual(artifacts);
   } finally { f.close(); }
@@ -222,7 +247,7 @@ test("just review --atw resumes only missing work with its saved model after wor
     expect(callsOf(f)).toEqual([...researchCalls.slice(0, 2), ...prepCalls.slice(1)]);
     const finished = f.run(resume(id), { PI_MODEL: "fixture/changed" });
     expect(finished.code).toBe(0);
-    expect(finished.out).toContain("未生成决议");
+    expect(finished.out).toContain("ATW 决议已保存");
     expect(callsOf(f)).toEqual([...researchCalls.slice(0, 2), ...prepCalls.slice(1), "pi-run", ...reviewCalls]);
     expect([...new Set(f.calls().map(({ model }) => model))]).toEqual(["fixture/original"]);
   } finally { f.close(); }
@@ -266,10 +291,10 @@ for (const scenario of ["tool-error", "start-only", "wrong-draft", "empty-result
       const saved = JSON.parse(complete.risk);
       expect(saved).toMatchObject(approval);
       expect(saved.riskEvidence.receipts.map((receipt: { toolName: string }) => receipt.toolName)).toEqual(riskTools);
-      expect(callsOf(f)).toEqual([...allCalls, "risk-management"]);
+      expect(callsOf(f)).toEqual([...allCalls, "risk-management", "decision"]);
       const replay = f.run(resume(id));
       expect(replay.code).toBe(0);
-      expect(callsOf(f)).toEqual([...allCalls, "risk-management"]);
+      expect(callsOf(f)).toEqual([...allCalls, "risk-management", "decision"]);
       expect(f.artifacts(id)).toEqual(complete);
     } finally { f.close(); }
   });
@@ -278,8 +303,8 @@ for (const scenario of ["tool-error", "start-only", "wrong-draft", "empty-result
 test("ATW does not resume an earlier stored approval with no verified evidence", () => {
   const f = fixture();
   try {
-    const first = f.run(start, { PI_MODEL: "fixture/review", RISK_APPROVAL: "success" });
-    expect(first.code).toBe(0);
+    const first = f.run(start, { PI_MODEL: "fixture/review", RISK_APPROVAL: "success", FAIL_WORKER: "decision" });
+    expect(first.code).not.toBe(0);
     const id = runId(first.out);
     const checkpoint = f.artifacts(id);
     const { riskEvidence: _, ...legacyApproval } = JSON.parse(checkpoint.risk);
@@ -289,7 +314,7 @@ test("ATW does not resume an earlier stored approval with no verified evidence",
     expect(retry.out).toContain("已保存的风控意见未通过同案证据校验");
     expect(f.artifacts(id).risk).toBeUndefined();
     expect(f.artifacts(id).redteam).toBe(checkpoint.redteam);
-    expect(callsOf(f)).toEqual([...allCalls, "risk-management"]);
+    expect(callsOf(f)).toEqual([...allCalls, "decision", "risk-management"]);
   } finally { f.close(); }
 });
 
@@ -309,14 +334,15 @@ for (const { failed, name, stage, other, failure, error } of [
       expect(first.code).not.toBe(0);
       expect(first.err).toContain(`${name}未完成：${error}`);
       expect(first.err).toContain(`审查未齐：缺少${name}；未生成决议`);
+      expect(first.out).not.toContain("ATW 决议已保存");
       const id = runId(first.out);
       expect(callsOf(f)).toEqual(allCalls);
-      expect(f.stages(id)).toEqual(allStages.filter((s) => s !== stage));
+      expect(f.stages(id)).toEqual(reviewStages.filter((s) => s !== stage));
       const checkpoint = f.artifacts(id);
       expect(JSON.parse(checkpoint[other])).toMatchObject(other === "risk" ? veto : objection);
       const resumed = f.run(resume(id));
       expect(resumed.code).toBe(0);
-      expect(resumed.out).toContain("风控与反方审查已完成；本阶段未生成决议。");
+      expect(resumed.out).toContain("ATW 决议已保存");
       expect(callsOf(f)).toEqual([...allCalls, failed]);
       const complete = f.artifacts(id);
       expect(f.stages(id)).toEqual(allStages);
@@ -328,6 +354,89 @@ for (const { failed, name, stage, other, failure, error } of [
     } finally { f.close(); }
   });
 }
+
+test("ATW decision consumes the saved materials and preserves the original trade terms and risk condition", () => {
+  const f = fixture();
+  try {
+    const first = f.run(start, { PI_MODEL: "fixture/decision", RISK_APPROVAL: "conditional" });
+    expect(first.code).toBe(0);
+    const id = runId(first.out);
+    const stored = f.artifacts(id);
+    expect(f.stages(id)).toEqual(allStages);
+    expect(callsOf(f)).toEqual([...allCalls, "decision"]);
+    const call = f.calls().at(-1)!;
+    expect(call.savedStages).toEqual(reviewStages);
+    expect(call.flags).toContain("--no-extensions");
+    expect(call.flags).toContain("--no-builtin-tools");
+    expect(call.flags.at(-1)).toContain(`已保存草案：${stored.draft}`);
+    for (const stage of ["technical", "fundamental", "news", "risk", "redteam"]) {
+      expect(call.flags.at(-1)).toContain(JSON.parse(stored[stage]).report);
+    }
+    const persisted = JSON.parse(stored.decision);
+    expect(persisted).toMatchObject({
+      action: "approve", quantity: 4, draft, risk: { condition: conditional.condition, maxApprovedQuantity: 4, reason: conditional.reason },
+      redteam: { reason: objection.reason }, redTeamResponse: proposedDecision.redTeamResponse,
+    });
+    expect(first.out).toContain("有条件采纳原方案");
+    expect(first.out).toContain("建议：做多 4 股，进场 100、止损 95 USD、计划 5 天");
+    expect(first.out).toContain(`风控先决条件：${conditional.condition}`);
+    expect(first.out).toContain(`反方意见处理：${proposedDecision.redTeamResponse}`);
+    const replay = f.run(resume(id), { FAIL_WORKER: "decision", PI_MODEL: "fixture/wrong" });
+    expect(replay.code).toBe(0);
+    expect(replay.out).toContain("复用已保存决议");
+    const decisionOutput = (out: string) => out.slice(out.indexOf("ATW 决议（仅供评估）"));
+    expect(decisionOutput(replay.out)).toBe(decisionOutput(first.out));
+    expect(callsOf(f)).toEqual([...allCalls, "decision"]);
+    expect(f.artifacts(id)).toEqual(stored);
+  } finally { f.close(); }
+});
+
+for (const [scenario, error] of [
+  ["oversized", "风控批准上限"], ["new-stop", "未审查的字段"],
+  ["other-symbol", "决议标的与已审查草案不同"], ["no-reply", "反方回应"],
+]) {
+  test(`ATW rejects ${scenario} decisions and resumes only the decision`, () => {
+    const f = fixture();
+    try {
+      const first = f.run(start, { PI_MODEL: "fixture/decision", RISK_APPROVAL: "reduced", DECISION_OUTPUT: scenario });
+      expect(first.code).not.toBe(0);
+      expect(first.err).toContain(error);
+      expect(first.out).not.toContain("ATW 决议已保存");
+      expect(first.out).not.toContain("建议：");
+      const id = runId(first.out);
+      expect(f.stages(id)).toEqual(reviewStages);
+      const checkpoint = f.artifacts(id);
+      const resumed = f.run(resume(id));
+      expect(resumed.code).toBe(0);
+      expect(resumed.out).toContain("ATW 决议已保存");
+      expect(callsOf(f)).toEqual([...allCalls, "decision", "decision"]);
+      const complete = f.artifacts(id);
+      expect(complete).toMatchObject(checkpoint);
+      expect(JSON.parse(complete.decision)).toMatchObject({ quantity: 4, draft });
+    } finally { f.close(); }
+  });
+}
+
+test("ATW never displays a decision whose insert failed", () => {
+  const f = fixture();
+  try {
+    const partial = f.run(start, { PI_MODEL: "fixture/decision", FAIL_WORKER: "red-team" });
+    expect(partial.code).not.toBe(0);
+    const id = runId(partial.out);
+    f.blockDecisionSave(id, true);
+    const failed = f.run(resume(id));
+    expect(failed.code).not.toBe(0);
+    expect(failed.err).toContain("fixture commit failed");
+    expect(failed.out).not.toContain("ATW 决议");
+    expect(f.stages(id)).toEqual(reviewStages);
+    f.blockDecisionSave(id, false);
+    const resumed = f.run(resume(id));
+    expect(resumed.code).toBe(0);
+    expect(resumed.out).toContain("ATW 决议已保存");
+    expect(callsOf(f)).toEqual([...allCalls, "red-team"]);
+    expect(f.stages(id)).toEqual(allStages);
+  } finally { f.close(); }
+});
 
 test("just review --atw pins the actual Pi default before any work and ignores default changes on resume", () => {
   const f = fixture();
@@ -402,6 +511,33 @@ test("a competing process cannot advance an active run, and a killed process rel
     expect(resumed.code).toBe(0);
     expect(resumed.out).toContain("复用研究：技术分析师");
     expect(callsOf(f)).toEqual([...researchCalls.slice(0, 2), ...allCalls.slice(1)]);
+  } finally {
+    child.kill();
+    await child.exited;
+    writeFileSync(f.release, "release");
+    f.close();
+  }
+});
+
+test("an interrupted chair can be resumed without re-running research or reviews", async () => {
+  const f = fixture();
+  const child = Bun.spawn([process.execPath, "--no-env-file", review, ...start], {
+    cwd: f.root, env: { ...f.env, PI_MODEL: "fixture/decision", RISK_APPROVAL: "success", HOLD_WORKER: "decision" }, stdout: "pipe", stderr: "pipe",
+  });
+  const out = new Response(child.stdout).text();
+  try {
+    for (let count = 0; count < 300 && !existsSync(f.ready); count++) await Bun.sleep(10);
+    expect(existsSync(f.ready)).toBe(true);
+    child.kill("SIGKILL");
+    await child.exited;
+    const id = runId(await out);
+    expect(f.stages(id)).toEqual(reviewStages);
+    writeFileSync(f.release, "release");
+    const resumed = f.run(resume(id));
+    expect(resumed.code).toBe(0);
+    expect(resumed.out).toContain("ATW 决议已保存");
+    expect(callsOf(f)).toEqual([...allCalls, "decision", "decision"]);
+    expect(f.stages(id)).toEqual(allStages);
   } finally {
     child.kill();
     await child.exited;
