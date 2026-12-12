@@ -1,6 +1,8 @@
 /**
  * review.ts — run the investment committee without the UI: one question in, a decision out.
  *
+ *   just review --atw NVDA -q "待评估方案"    checkpointed stock research and draft; no decision yet
+ *   just review --atw --resume RUN_ID       continue with the saved model and checkpoints
  *   just review NVDA                       default question, pi's own default model
  *   just review NVDA AAPL                  one committee per symbol, one after another
  *   just review ollama NVDA                another model alias (ollama | deepseek | openai)
@@ -151,6 +153,15 @@ function notify(title: string, body: string) {
 }
 
 if (import.meta.main) {
+  if (process.argv[2] === "--atw") {
+    const { runAtwReviewCli } = await import("../extensions/atw-review");
+    process.exitCode = await runAtwReviewCli(process.argv.slice(3), process.cwd());
+  } else {
+    process.exit(await runLegacyReview());
+  }
+}
+
+async function runLegacyReview(): Promise<number> {
   let args: ReviewArgs;
   try {
     args = parseArgs(process.argv.slice(2));
@@ -186,5 +197,5 @@ if (import.meta.main) {
     notify(`投委会${args.intraday ? "（盘中）" : ""} ${symbol}${change?.changed ? "：建议变了" : ""}`, change?.text ?? rec ?? (r.answer.includes("投委会决议") ? "已出决议，见报告" : "已答复，没有决议"));
     speak(speechText(r.answer));
   }
-  process.exit(failed ? 1 : 0);
+  return failed ? 1 : 0;
 }
