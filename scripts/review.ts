@@ -1,7 +1,7 @@
 /**
  * review.ts — run the investment committee without the UI: one question in, a decision out.
  *
- *   just review --atw NVDA -q "待评估方案"    checkpointed stock research and draft; no decision yet
+ *   just review --atw NVDA -q "待评估方案"    checkpointed single-stock evaluation through decision
  *   just review --atw --resume RUN_ID       continue with the saved model and checkpoints
  *   just review NVDA                       default question, pi's own default model
  *   just review NVDA AAPL                  one committee per symbol, one after another
