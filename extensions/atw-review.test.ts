@@ -21,6 +21,8 @@ const allCalls = [...prepCalls, ...reviewCalls];
 const draftStages = ["draft", "fundamental", "input", "news", "technical"];
 const allStages = [...draftStages, "redteam", "risk"].sort();
 const veto = { symbol: "TEST", verdict: "否决", reason: "压力测试超过限额", maxApprovedQuantity: 0 };
+const approval = { symbol: "TEST", verdict: "批准", reason: "三项风险评估通过", maxApprovedQuantity: draft.quantity };
+const riskTools = ["rm_position_risk", "rm_portfolio_risk", "rm_stress_test"];
 const objection = { symbol: "TEST", verdict: "需要修改", reason: "技术报告没有支持草案中的假设" };
 const UUID = "00000000-0000-0000-0000-000000000000";
 
@@ -38,7 +40,9 @@ function fixture() {
 import { Database } from "bun:sqlite";
 import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 const [recipe, ...flags] = process.argv.slice(2);
-const review = recipe === "risk-management" ? ${JSON.stringify(veto)} : recipe === "red-team" ? ${JSON.stringify(objection)} : undefined;
+const riskMode = recipe === "risk-management" ? process.env.RISK_APPROVAL : undefined;
+const review = recipe === "risk-management" ? (riskMode ? ${JSON.stringify(approval)} : ${JSON.stringify(veto)})
+  : recipe === "red-team" ? ${JSON.stringify(objection)} : undefined;
 let savedDraft;
 let savedStages;
 if (review) {
@@ -55,6 +59,21 @@ if (process.env.HOLD_WORKER === recipe) {
 if (process.env.FAIL_WORKER === recipe) process.exit(1);
 const draft = ${JSON.stringify(draft)};
 if (process.env.BAD_DRAFT === "1") draft.symbol = "WRONG";
+if (riskMode) {
+  const tools = ${JSON.stringify(riskTools)};
+  for (const toolName of tools) {
+    const { symbol, side, entry, stop, quantity, holdingDays } = draft;
+    const last = toolName === "rm_stress_test";
+    const trade = { symbol, side, entry, stop, quantity: last && riskMode === "wrong-draft" ? quantity + 1 : quantity };
+    const args = toolName === "rm_position_risk" ? { ...trade, holding_days: holdingDays } : { proposed: trade };
+    const toolCallId = toolName + "-call";
+    console.log(JSON.stringify({ type: "tool_execution_start", toolName, toolCallId, args }));
+    if (last && riskMode === "start-only") continue;
+    const isError = last && riskMode === "tool-error";
+    const text = isError ? "fixture tool error" : last && riskMode === "empty-result" ? " " : "fixture result: " + toolName;
+    console.log(JSON.stringify({ type: "tool_execution_end", toolName, toolCallId, isError, result: { content: [{ type: "text", text }] } }));
+  }
+}
 let text = recipe === "pi-run" ? JSON.stringify(draft) : recipe + " fixture report";
 if (review) text += "\\n\\n\`\`\`json\\n" + JSON.stringify(review) + "\\n\`\`\`";
 const failure = process.env.BREAK_REVIEWER === recipe ? process.env.REVIEW_FAILURE : undefined;
@@ -100,6 +119,11 @@ if (failure === "exit") process.exit(1);
       } finally { db.close(); }
     },
     stages(id: string): string[] { return Object.keys(this.artifacts(id)); },
+    replaceRisk(id: string, value: Record<string, unknown>) {
+      const db = new Database(join(root, ".atw-review", id, "state.sqlite"));
+      try { db.query("UPDATE artifacts SET payload = ? WHERE stage = 'risk'").run(JSON.stringify(value)); }
+      finally { db.close(); }
+    },
     close() { rmSync(root, { recursive: true, force: true }); },
   };
 }
@@ -218,6 +242,55 @@ test("ATW validates risk verdicts, quantity caps, and conditions without default
     { ...veto, verdict: "未知" },
   ]) expect(() => parseAtwReview("risk", JSON.stringify(invalid), draft)).toThrow();
   expect(() => parseAtwReview("redteam", JSON.stringify(veto), draft)).toThrow("未知反方审查结论");
+});
+
+for (const scenario of ["tool-error", "start-only", "wrong-draft", "empty-result"]) {
+  test(`ATW refuses an approval with ${scenario} and retries only risk with verified evidence`, () => {
+    const f = fixture();
+    try {
+      const first = f.run(start, { PI_MODEL: "fixture/review", RISK_APPROVAL: scenario });
+      expect(first.code).not.toBe(0);
+      expect(first.err).toContain("缺少同一草案的成功风控工具结果：rm_stress_test");
+      expect(first.err).toContain("审查未齐：缺少风险经理；未生成决议");
+      const id = runId(first.out);
+      const checkpoint = f.artifacts(id);
+      expect(checkpoint.risk).toBeUndefined();
+      expect(JSON.parse(checkpoint.redteam)).toMatchObject(objection);
+      expect(callsOf(f)).toEqual(allCalls);
+
+      const resumed = f.run(resume(id), { RISK_APPROVAL: "success" });
+      expect(resumed.code).toBe(0);
+      expect(resumed.out).toContain("复用已保存审查：反方审查员");
+      const complete = f.artifacts(id);
+      expect(complete).toMatchObject(checkpoint);
+      const saved = JSON.parse(complete.risk);
+      expect(saved).toMatchObject(approval);
+      expect(saved.riskEvidence.receipts.map((receipt: { toolName: string }) => receipt.toolName)).toEqual(riskTools);
+      expect(callsOf(f)).toEqual([...allCalls, "risk-management"]);
+      const replay = f.run(resume(id));
+      expect(replay.code).toBe(0);
+      expect(callsOf(f)).toEqual([...allCalls, "risk-management"]);
+      expect(f.artifacts(id)).toEqual(complete);
+    } finally { f.close(); }
+  });
+}
+
+test("ATW does not resume an earlier stored approval with no verified evidence", () => {
+  const f = fixture();
+  try {
+    const first = f.run(start, { PI_MODEL: "fixture/review", RISK_APPROVAL: "success" });
+    expect(first.code).toBe(0);
+    const id = runId(first.out);
+    const checkpoint = f.artifacts(id);
+    const { riskEvidence: _, ...legacyApproval } = JSON.parse(checkpoint.risk);
+    f.replaceRisk(id, legacyApproval);
+    const retry = f.run(resume(id), { RISK_APPROVAL: "tool-error" });
+    expect(retry.code).not.toBe(0);
+    expect(retry.out).toContain("已保存的风控意见未通过同案证据校验");
+    expect(f.artifacts(id).risk).toBeUndefined();
+    expect(f.artifacts(id).redteam).toBe(checkpoint.redteam);
+    expect(callsOf(f)).toEqual([...allCalls, "risk-management"]);
+  } finally { f.close(); }
 });
 
 for (const { failed, name, stage, other, failure, error } of [

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -140,13 +140,17 @@ const REVIEWERS = ["risk", "redteam"] as const;
 type Reviewer = typeof REVIEWERS[number];
 const RISK_VERDICTS = ["批准", "缩仓批准", "有条件批准", "否决"] as const;
 const REDTEAM_VERDICTS = ["方案成立", "需要修改", "应该放弃"] as const;
+const RISK_TOOLS = ["rm_position_risk", "rm_portfolio_risk", "rm_stress_test"] as const;
+type RiskTool = typeof RISK_TOOLS[number];
 
 type ReviewEvidence = { symbol: string; reason: string; report: string };
 type Review = ReviewEvidence & (
   | { reviewer: "risk"; verdict: typeof RISK_VERDICTS[number]; maxApprovedQuantity: number; condition?: string }
   | { reviewer: "redteam"; verdict: typeof REDTEAM_VERDICTS[number] }
 );
-type SavedReview = Review & { toolCalls: string[] };
+type RiskReceipt = { toolName: RiskTool; toolCallId: string; result: string };
+type RiskEvidence = { draftDigest: string; receipts: RiskReceipt[] };
+type SavedReview = Review & { toolCalls: string[]; riskEvidence?: RiskEvidence };
 type Artifact = "input" | ResearchExpert | "draft" | Reviewer;
 
 export function parseAtwReview(reviewer: Reviewer, report: string, draft: Draft): Review {
@@ -173,6 +177,55 @@ export function parseAtwReview(reviewer: Reviewer, report: string, draft: Draft)
   const accepted = REDTEAM_VERDICTS.find((candidate) => candidate === verdict);
   if (!accepted) throw new Error("未知反方审查结论");
   return { ...evidence, reviewer, verdict: accepted };
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function matchesDraft(tool: RiskTool, args: unknown, draft: Draft): boolean {
+  const params = record(args);
+  const trade = tool === "rm_position_risk" ? params : record(params?.proposed);
+  return typeof trade?.symbol === "string" && trade.symbol.toUpperCase() === draft.symbol && trade.side === draft.side &&
+    trade.entry === draft.entry && trade.stop === draft.stop && trade.quantity === draft.quantity &&
+    (tool !== "rm_position_risk" || params?.holding_days === draft.holdingDays);
+}
+
+function draftDigest(draft: Draft): string {
+  return createHash("sha256").update(JSON.stringify(draft)).digest("hex");
+}
+
+function missingRiskTools(evidence: RiskEvidence | undefined, draft: Draft): RiskTool[] {
+  if (evidence?.draftDigest !== draftDigest(draft) || !Array.isArray(evidence.receipts)) return [...RISK_TOOLS];
+  return RISK_TOOLS.filter((name) => !evidence.receipts.some((r) => r?.toolName === name &&
+    typeof r.toolCallId === "string" && r.toolCallId.trim() && typeof r.result === "string" && r.result.trim()));
+}
+
+/** Trust runtime events, not a claim of a successful tool call inside the model's report. */
+function collectRiskEvidence(stdout: string, draft: Draft): RiskEvidence {
+  const latest = new Map<RiskTool, RiskReceipt>();
+  for (const line of stdout.split("\n")) {
+    let ev: Record<string, unknown> | undefined;
+    try { ev = record(JSON.parse(line)); } catch { continue; }
+    if (!ev || (ev.type !== "tool_execution_start" && ev.type !== "tool_execution_end")) continue;
+    const name = RISK_TOOLS.find((tool) => tool === ev.toolName);
+    const { toolCallId } = ev;
+    if (!name || typeof toolCallId !== "string" || !toolCallId.trim()) continue;
+    if (ev.type === "tool_execution_start") {
+      if (matchesDraft(name, ev.args, draft)) latest.set(name, { toolName: name, toolCallId, result: "" });
+      continue;
+    }
+    const call = latest.get(name);
+    if (!call || call.toolCallId !== toolCallId) continue;
+    const content = record(ev.result)?.content;
+    call.result = ev.isError === false && Array.isArray(content)
+      ? content.map((part) => record(part)).map((part) => part?.type === "text" && typeof part.text === "string" ? part.text : "").join("\n").trim()
+      : "";
+  }
+  return { draftDigest: draftDigest(draft), receipts: RISK_TOOLS.flatMap((name) => {
+    const call = latest.get(name);
+    return call?.result ? [call] : [];
+  }) };
 }
 
 /** Independent SQLite transaction for the worker lease; artifact commits use a different file. */
@@ -225,7 +278,7 @@ async function reviewOne(reviewer: Reviewer, input: ReviewInput, draft: Draft, r
     `已保存草案：${JSON.stringify(draft)}`,
     "按你现有职责和报告格式审查，并在报告末尾附独立的 json 代码块。symbol 必须等于草案标的，reason 是引用审查依据的非空摘要。缺少必要证据或工具失败时如实说明，不得填造裁决。",
     reviewer === "risk"
-      ? `JSON 字段：symbol、verdict（${RISK_VERDICTS.join("、")}）、reason、maxApprovedQuantity（数字；批准填草案股数，缩仓批准必须小于草案股数，条件批准不得超过草案股数，否决填 0）、condition（有条件批准时必填）。请用现有单笔、组合和压力测试工具评估。`
+      ? `JSON 字段：symbol、verdict（${RISK_VERDICTS.join("、")}）、reason、maxApprovedQuantity（数字；批准填草案股数，缩仓批准必须小于草案股数，条件批准不得超过草案股数，否决填 0）、condition（有条件批准时必填）。批准类裁决必须有 ${RISK_TOOLS.join("、")} 的成功结果。单笔工具显式传草案的 symbol、side、entry、stop、quantity 和 holding_days；组合和压力测试工具的 proposed 显式传草案的 symbol、side、entry、stop、quantity。若工具失败，先修正参数并成功重试，不要把失败写成批准。`
       : `JSON 字段：symbol、verdict（${REDTEAM_VERDICTS.join("、")}）、reason。依据应引用草案或附上的研究报告。`,
   ].join("\n\n");
   const request = reviewer === "redteam" ? withReports(brief, reports) : brief;
@@ -234,7 +287,14 @@ async function reviewOne(reviewer: Reviewer, input: ReviewInput, draft: Draft, r
     const cause = result?.result.timedOut ? "超时" : "未交付有效报告";
     throw new Error(cause);
   }
-  return { ...parseAtwReview(reviewer, result.report, draft), toolCalls: result.toolCalls };
+  const review = parseAtwReview(reviewer, result.report, draft);
+  if (review.reviewer === "risk" && review.verdict !== "否决") {
+    const evidence = collectRiskEvidence(result.result.stdout, draft);
+    const missing = missingRiskTools(evidence, draft);
+    if (missing.length) throw new Error(`缺少同一草案的成功风控工具结果：${missing.join("、")}`);
+    return { ...review, toolCalls: result.toolCalls, riskEvidence: evidence };
+  }
+  return { ...review, toolCalls: result.toolCalls };
 }
 
 function oneLine(text: string): string {
@@ -300,6 +360,13 @@ async function advance(command: ReviewCommand<ReviewInput>, root: string): Promi
       for (const reviewer of REVIEWERS) {
         const name = EXPERTS[reviewer].name;
         let review = load<SavedReview>(reviewer);
+        if (reviewer === "risk" && review && (review.reviewer !== "risk" ||
+          (review.verdict !== "否决" && missingRiskTools(review.riskEvidence, draft).length))) {
+          // Earlier versions could store an approval without verified tool evidence. Don't reuse it on resume.
+          db.query("DELETE FROM artifacts WHERE stage = 'risk'").run();
+          review = undefined;
+          console.log("已保存的风控意见未通过同案证据校验，重新审查。");
+        }
         if (!review) {
           try {
             review = await reviewOne(reviewer, input, draft, reports, root);
