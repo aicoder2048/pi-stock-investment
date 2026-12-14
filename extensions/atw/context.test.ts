@@ -218,3 +218,61 @@ test("a merger question reaches disclosure checks and explains an unexecuted sea
   expect(source?.finding).toContain("SEC 查询未执行");
   expect(source?.finding).not.toContain("未取得近 45 天匹配");
 });
+
+test("online research shares web evidence, keeps news separate and flags a second close that disagrees", async () => {
+  prices();
+  const question = "研究 NVDA 财报，备注 7654321";
+  const release = {
+    topic: "earnings" as const,
+    published: "2026-03-15",
+    title: "Issuer results",
+    url: "https://nvidianews.nvidia.com/results",
+    detail: "cash-flow reconciliation",
+    impact: "check report period",
+  };
+  const requests: unknown[] = [];
+  const doc = { date: "2026-03-18", title: "8-K", detail: "原文", url: "https://www.sec.gov/Archives/edgar/test.htm" };
+  const services = {
+    refreshPrices: async () => {},
+    summarize: async () => {
+      throw Error("no model");
+    },
+    gatherFundamentals: async () => ({ source: "fixture", quarter: "2026-01-31", earnings: "季度摘要" }),
+    disclosures: async () => [{ ...doc, detail: "仅索引" }],
+    searchWeb: async (req: unknown) => {
+      requests.push(req);
+      return { release, items: [doc], checks: ["补读原文"] };
+    },
+    marketCheck: async () => {
+      requests.push("market");
+      return { checks: ["复核完成"], conflicts: ["收盘价不同"], leads: ["仅线索"] };
+    },
+  };
+  await createContext(root, { question, local: true }, now, services);
+  expect(requests).toHaveLength(0);
+  const result = await createContext(root, { question }, now, services);
+  expect(requests).toHaveLength(2);
+  expect(JSON.stringify(requests)).not.toContain("7654321");
+  expect(result.steps.find((s) => s.external)?.external).toEqual(release);
+  expect(result.steps.find((s) => s.disclosures)?.disclosures).toEqual([doc]);
+  expect(result.steps.find((s) => s.market)?.why).toContain("仅线索");
+  expect(result.checks).toContain("补读原文");
+  expect(result.conflicts).toContain("收盘价不同");
+  expect(loadContext(root, result.contextId).brief.manager?.status).toBe("conflict");
+});
+
+test("valuation alone does not trigger the direct filing service on a quiet market", async () => {
+  let calls = 0;
+  const context = await createContext(root, { question: "META 估值" }, now, {
+    refreshPrices: async () => {},
+    gatherFundamentals: async () => ({ source: "fixture", valuation: "估值" }),
+    summarize: async () => { throw Error("no model"); },
+    disclosures: async () => {
+      calls++;
+      return [];
+    },
+  });
+  expect(context.topics).toContain("valuation");
+  expect(calls).toBe(0);
+  expect(context.steps.some((s) => s.title === "公司公告与监管披露")).toBe(false);
+});

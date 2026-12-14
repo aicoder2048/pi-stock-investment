@@ -32,6 +32,8 @@ type Assignment = {
   facts?: Awaited<ReturnType<ResearchServices["gatherFundamentals"]>>;
   steps: Brief["steps"];
   publicFacts: string[];
+  checks?: string[];
+  conflicts?: string[];
 };
 
 export function finish(report: ManagerReport, synthesis?: Synthesis) {
@@ -101,8 +103,8 @@ export async function manage(
   const report: ManagerReport = {
     status: "data",
     headline: "仅整理公开数据与本地记录，未作投资判断",
-    checks: [...(facts?.checks ?? [])],
-    conflicts: [...(facts?.conflicts ?? [])],
+    checks: [...(facts?.checks ?? []), ...(input.checks ?? [])],
+    conflicts: [...(facts?.conflicts ?? []), ...(input.conflicts ?? [])],
     gaps: [...(facts?.gaps ?? [])],
     tasks: [],
   };

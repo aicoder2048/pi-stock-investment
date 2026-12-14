@@ -6,6 +6,8 @@ type Field = keyof typeof labels;
 type Quarter = { values: Partial<Record<Field, number>>; conflicts: Map<Field, string> };
 export type Sensitivity = { multiple: number; growth: string }[];
 type Snapshot = {
+  quarter?: string;
+  website?: string;
   scenarios?: Sensitivity;
   earnings?: string;
   cashFlowAvailable?: boolean;
@@ -16,6 +18,7 @@ type Snapshot = {
   checks?: string[];
 };
 type Quote = {
+  assetProfile?: { website?: string };
   price?: { symbol?: string; regularMarketTime?: unknown; regularMarketPrice?: unknown; currency?: string };
   defaultKeyStatistics?: { trailingEps?: unknown };
   summaryDetail?: { trailingPE?: unknown };
@@ -130,6 +133,7 @@ function quarterly(q: Quote, series: Record<string, Point[]>, cutoff: string) {
     facts.push("本季自由现金流缺失" + (prior ? `（最近一期 ${prior} 为 ${big(quarters.get(prior)!.values.free!)}）` : ""));
   }
   return {
+    quarter: day,
     cashFlowAvailable: free !== undefined,
     earnings: facts.join("，") + "。未核对事前预期，无法判断是否超预期。",
     checks,
@@ -171,6 +175,7 @@ export async function gatherFundamentals(
       symbol,
       [
         "price",
+        "assetProfile",
         "summaryDetail",
         "defaultKeyStatistics",
         "financialData",
@@ -189,6 +194,7 @@ export async function gatherFundamentals(
   const verified = q.price?.symbol && q.price.symbol !== symbol ? {} : q;
   return {
     source,
+    website: typeof verified.assetProfile?.website === "string" ? verified.assetProfile.website : undefined,
     ...quarterly(verified, series.status === "fulfilled" ? series.value : {}, new Date(now).toISOString().slice(0, 10)),
     ...sensitivity(verified, now),
   };

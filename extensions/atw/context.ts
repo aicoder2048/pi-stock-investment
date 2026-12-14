@@ -58,6 +58,7 @@ export async function createContext(root: string, request: Request, now = Date.n
     created,
     steps,
     daily,
+    checks: manager!.checks,
     gaps: manager!.gaps,
     conflicts: manager!.conflicts,
     pastChecks: feedback.map((f) => f.check),

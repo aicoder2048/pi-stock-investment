@@ -85,6 +85,24 @@ if [[ ${COMMITTEE_VOICE:-brief} != off && $(uname) == Darwin ]]; then
     command -v say >/dev/null && ok "本地语音可用（macOS say）" || warn "没有找到 macOS say，请检查系统语音"
   fi
 fi
+if [[ ${ATW_WEB_SEARCH:-} == deepseek ]]; then
+  if [[ -n ${DEEPSEEK_API_KEY:-} ]]; then
+    ok "DeepSeek 网页搜索已配置，未发送计费请求"
+  else
+    warn "DeepSeek 网页搜索缺少 DEEPSEEK_API_KEY"
+  fi
+  if [[ ${ATW_WEB_FALLBACK:-} == firecrawl ]]; then
+    command -v firecrawl >/dev/null && ok "Firecrawl 补表命令可用，未检查额度" || warn "补表需要安装并登录 Firecrawl CLI"
+  fi
+else
+  warn "未启用网页补查。可在 .env 设置 ATW_WEB_SEARCH=deepseek 和 DEEPSEEK_API_KEY"
+fi
+if [[ -z ${SEC_USER_AGENT:-} ]]; then
+  warn "SEC 直连未配置 SEC_USER_AGENT，网页补查不等于完整查询申报索引"
+fi
+if [[ ${ATW_MASSIVE_MARKET:-} == on ]]; then
+  [[ -n ${POLYGON_API_KEY:-} ]] && ok "Massive 收盘与新闻核对已配置，未检查授权" || warn "Massive 核对缺少 POLYGON_API_KEY"
+fi
 if [ -n "${POLYGON_API_KEY:-}" ]; then
   code=$(curl -s -o /dev/null -w "%{http_code}" -m 10 -H "Authorization: Bearer ${POLYGON_API_KEY}" "https://api.polygon.io/v3/snapshot/options/SPY?limit=1")
   [ "$code" = 200 ] && ok "Massive 期权数据可用（隐含波动率历史）" || warn "POLYGON_API_KEY 用不了期权快照（HTTP ${code}）：隐含波动率历史会显示没拿到，其他照常"

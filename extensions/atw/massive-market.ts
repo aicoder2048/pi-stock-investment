@@ -5,11 +5,18 @@ import type { MarketSummary } from "./ask";
 import { boundedText, plain, type Reader } from "./disclosures";
 import { closedSession } from "./handoff";
 
-type Feed = { ticker?: unknown; adjusted?: unknown; results: Record<string, unknown>[] };
+type Feed = {
+  from?: unknown;
+  symbol?: unknown;
+  close?: unknown;
+  adjusted?: unknown;
+  results?: Record<string, unknown>[];
+  resultsCount?: number;
+};
 type MarketCheck = { checks: string[]; conflicts: string[]; leads: string[] };
 const zone = "America/New_York";
 
-function newsLeads(rows: Feed["results"], ticker: string, day: string, now: number, key: string) {
+function newsLeads(rows: Record<string, unknown>[], ticker: string, day: string, now: number, key: string) {
   const early = marketDays(Number(day.slice(0, 4))).some((d) => d.date === day && d.close);
   const closeMinute = early ? 780 : 960;
   const items = [];
@@ -22,15 +29,21 @@ function newsLeads(rows: Feed["results"], ticker: string, day: string, now: numb
     const url = URL.parse(article_url);
     if (url?.protocol !== "https:" || url.username || url.password || url.port) continue;
     if (!/\.[a-z]{2,}$/.test(url.hostname) || /\.(?:localhost|local|internal)$/.test(url.hostname)) continue;
-    const headline = plain(title.slice(0, 1024)).replace(/[<>\p{C}]/gu, " ").trim().slice(0, 240);
+    const headline = plain(title.slice(0, 1024))
+      .replace(/[<>\p{C}]/gu, " ")
+      .trim()
+      .slice(0, 240);
     if (!headline || headline.includes(key) || url.href.includes(key)) continue;
     const { date, minutes } = localParts(at, zone);
     if (date !== day) continue;
     const session = minutes < 570 ? "盘前" : minutes < closeMinute ? "盘中" : "盘后";
     const time = new Date(at).toLocaleTimeString("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit" });
-    items.push({ at, lead: `Massive 新闻线索（不能证明因果）· ${day} ${time} ET ${session} · ${headline} ${url.href}` });
+    items.push({ at, afterClose: minutes >= closeMinute, lead: `Massive 新闻线索（不能证明因果）· ${day} ${time} ET ${session} · ${headline} ${url.href}` });
   }
-  return items.sort((a, b) => b.at - a.at).slice(0, 4).map((item) => item.lead);
+  return items
+    .sort((a, b) => Number(a.afterClose) - Number(b.afterClose) || b.at - a.at)
+    .slice(0, 4)
+    .map((item) => item.lead);
 }
 
 export async function massiveMarket(
@@ -51,15 +64,14 @@ export async function massiveMarket(
 
   async function get(path: string): Promise<Feed | undefined> {
     try {
-      const response = await read("https://api.polygon.io/v2/" + path, {
+      const response = await read("https://api.polygon.io/" + path, {
         signal,
         redirect: "error",
         headers: { Authorization: `Bearer ${key}` },
       });
       const body = JSON.parse(await boundedText(response));
       if (body.error || (body.status && !["OK", "DELAYED"].includes(body.status))) return;
-      if (Array.isArray(body.results)) return body;
-      if (body.resultsCount === 0) return { results: [] };
+      return body;
     } catch {
       return;
     }
@@ -71,31 +83,29 @@ export async function massiveMarket(
   const end = start + 86_400_000;
   const from = new Date(start).toISOString();
   const until = new Date(end).toISOString();
-  const [bars, news] = await Promise.all([
-    get(`aggs/ticker/${ticker}/range/1/day/${day}/${day}?adjusted=false&limit=1`),
-    get(`reference/news?ticker=${ticker}&published_utc.gte=${from}&published_utc.lt=${until}&limit=20`),
+  const [bar, news] = await Promise.all([
+    get(`v1/open-close/${ticker}/${day}?adjusted=false`),
+    get(`v2/reference/news?ticker=${ticker}&published_utc.gte=${from}&published_utc.lt=${until}&limit=20`),
   ]);
 
-  const bar = bars?.results[0];
-  if (bars?.results.length === 0) result.checks.push(`Massive 未返回 ${symbol} ${day} 日线。`);
+  if (bar?.resultsCount === 0) result.checks.push(`Massive 未返回 ${symbol} ${day} 日线。`);
   else if (
-    bars?.ticker !== ticker ||
-    bars.adjusted !== false ||
-    typeof bar?.t !== "number" ||
-    !(bar.t >= start && bar.t <= now && bar.t < end) ||
-    typeof bar.c !== "number" ||
-    !Number.isFinite(bar.c) ||
-    bar.c <= 0
+    bar?.symbol !== ticker ||
+    bar.from !== day ||
+    bar.adjusted === true ||
+    typeof bar.close !== "number" ||
+    !Number.isFinite(bar.close) ||
+    bar.close <= 0
   ) {
     result.checks.push(`Massive ${symbol} ${day} 日线核对失败。`);
   } else {
-    const price = bar.c.toFixed(2);
+    const price = bar.close.toFixed(2);
     const text = `${symbol} ${day} 未复权收盘价，Massive ${price}，本地 ${market.close}`;
     if (price === Number(market.close).toFixed(2)) result.checks.push(text + "，一致。");
     else result.conflicts.push(text + "，价格冲突。");
   }
 
-  if (!news) result.checks.push(`Massive ${symbol} ${day} 新闻查询失败。`);
+  if (!Array.isArray(news?.results)) result.checks.push(`Massive ${symbol} ${day} 新闻查询失败。`);
   else {
     result.leads = newsLeads(news.results, ticker, day, now, key);
     if (!result.leads.length) result.checks.push(`Massive 未找到 ${symbol} ${day} 的可用新闻线索。`);

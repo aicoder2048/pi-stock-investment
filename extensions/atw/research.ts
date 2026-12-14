@@ -3,6 +3,7 @@ import { checkDisclosures, type DisclosureCheck, type Disclosure } from "./discl
 import { parseWorkerEvents, piPrompt, runProcess, WORKER_FLAGS } from "../committee";
 import { getDaily } from "../market-data";
 import type { Brief } from "./ask";
+import { searchWeb } from "./web-evidence";
 import { gatherFundamentals } from "./fundamentals";
 import Type from "typebox";
 import Value from "typebox/value";
@@ -187,11 +188,23 @@ async function generatePlan(root: string, prompt: string) {
 }
 
 export const researchServices = {
-  generatePlan, refreshPrices, gatherFundamentals, summarize, inspect,
+  generatePlan,
+  refreshPrices,
+  gatherFundamentals,
+  summarize,
+  inspect,
+  searchWeb,
+  async marketCheck(symbol: string, market: import("./ask").MarketSummary, now: number, signal: AbortSignal) {
+    if (process.env.ATW_MASSIVE_MARKET !== "on") return;
+    const { massiveMarket } = await import("./massive-market");
+    return massiveMarket(symbol, market, now, signal);
+  },
   disclosures: (symbol: string, now: number, signal: AbortSignal, root: string) =>
     checkDisclosures(symbol, now, signal, undefined, undefined, root),
 };
-export type ResearchServices = Omit<typeof researchServices, "generatePlan" | "inspect" | "disclosures"> & {
+export type ResearchServices = Omit<typeof researchServices, "generatePlan" | "inspect" | "disclosures" | "searchWeb" | "marketCheck"> & {
+  searchWeb?: typeof searchWeb;
+  marketCheck?: typeof researchServices.marketCheck;
   generatePlan?: typeof generatePlan;
   inspect?: typeof inspect;
   disclosures?: (symbol: string, now: number, signal: AbortSignal, root: string) => Promise<DisclosureCheck | Disclosure[]>;

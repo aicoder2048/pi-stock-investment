@@ -258,33 +258,83 @@ export async function collectResearch(
     }
     for (let i = first; i < steps.length; i++) steps[i].topic = topic;
   }
-  if (automatic && services.disclosures && (signals(question, steps).event || topics.includes("event") || topics.includes("earnings"))) {
-    const title = "公司公告与监管披露";
-    const report = await services.disclosures(symbol, now, AbortSignal.timeout(12000), root).catch(() => ({
-      items: [], checks: ["披露查询失败，无法判断是否有公告。"],
-    }));
-    const {items, checks} = Array.isArray(report) ? {items:report,checks:[]} : report;
-    const status = checks.join(" ");
-    if (items.length) {
-      const finding = items.map((item) => item.date + " · " + item.title + " · " + item.detail + " " + item.url).join("\n");
-      publicFacts.push([status,finding].filter(Boolean).join("\n"));
-      steps.push({
-        title,
-        state: "source",
-        topic: "event",
-        disclosures: items,
-        finding,
-        why: status + " 按披露日期列示。文件索引不能代替正文，事件与异动同日也不能证明因果。",
-      });
-    } else {
-      steps.push({
-        ...missing(
+  const event = topics.includes("event") || !!signals(question, steps).event;
+  const earnings = topics.includes("earnings") || topics.includes("valuation");
+  const checks: string[] = [];
+  const conflicts: string[] = [];
+  if (automatic) {
+    const price = steps.find((s) => s.market);
+    const merger = /合并|并购|收购|谈判|merger|acquisition|negotiations?/i.test(question);
+    const [market, web, report] = await Promise.all([
+      price?.market && services.marketCheck?.(symbol, price.market, now, AbortSignal.timeout(8000)),
+      earnings || event
+        ? services.searchWeb?.(
+            {
+              symbol,
+              now,
+              earnings,
+              quarter: facts?.quarter,
+              website: facts?.website,
+              event: event ? (merger ? "merger" : "filing") : undefined,
+            },
+            AbortSignal.timeout(29000),
+          )
+        : undefined,
+      topics.includes("earnings") || event
+        ? services.disclosures?.(symbol, now, AbortSignal.timeout(12000), root).catch(() => ({
+            items: [],
+            checks: ["披露查询失败，无法判断是否有公告。"],
+          }))
+        : undefined,
+    ]);
+    if (market && price) {
+      checks.push(...market.checks);
+      conflicts.push(...market.conflicts);
+      const notes = [...market.checks, ...market.conflicts, ...market.leads];
+      if (notes.length) {
+        price.why += "\n" + notes.join("\n");
+        publicFacts.push(...notes);
+      }
+    }
+    if (web) checks.push(...web.checks);
+    if (web?.release) {
+      const source = web.release;
+      const finding = source.published + " · " + source.detail + " " + source.url;
+      steps.push({ state: "source", topic: "earnings", external: source, title: source.title, finding, why: source.impact });
+      publicFacts.push(source.title + " · " + finding + " · " + source.impact);
+    }
+    if (report || web?.items.length) {
+      const title = "公司公告与监管披露";
+      const direct = Array.isArray(report) ? report : (report?.items ?? []);
+      const byUrl = new Map(direct.map((d) => [d.url, d]));
+      for (const d of web?.items ?? []) {
+        const prior = byUrl.get(d.url);
+        if (!prior?.detail.includes("已读取正文")) byUrl.set(d.url, d);
+      }
+      const items = [...byUrl.values()];
+      const statuses = Array.isArray(report) ? [] : (report?.checks ?? []);
+      const status = web && statuses.length ? "直连接口 · " + statuses.join(" ") + " 网页补查 · " + web.checks.join(" ") : statuses.join(" ");
+      if (items.length) {
+        const finding = items.map((item) => item.date + " · " + item.title + " · " + item.detail + " " + item.url).join("\n");
+        publicFacts.push([status, finding].filter(Boolean).join("\n"));
+        steps.push({
           title,
-          status || "没有返回可核验的披露，不能据此认定没有公告。",
-          "请区分未执行、查询失败与已查无匹配。未核验原文时不能用标题确认事件。",
-        ),
-        topic: "event",
-      });
+          state: "source",
+          topic: "event",
+          disclosures: items,
+          finding,
+          why: status + " 按披露日期列示。文件索引不能代替正文，事件与异动同日也不能证明因果。",
+        });
+      } else if (event || !web?.release) {
+        steps.push({
+          ...missing(
+            title,
+            status || "没有返回可核验的披露，不能据此认定没有公告。",
+            "请区分未执行、查询失败与已查无匹配。未核验原文时不能用标题确认事件。",
+          ),
+          topic: "event",
+        });
+      } else if (statuses.length) checks.push("直连接口 · " + statuses.join(" "));
     }
   }
   const feedback = mode === "context" || (automatic && includeExperts) ? reviewedFeedback(board, symbol, selected?.id, now) : [];
@@ -298,6 +348,8 @@ export async function collectResearch(
       question,
       steps,
       publicFacts,
+      checks,
+      conflicts,
       facts,
       feedback,
     },

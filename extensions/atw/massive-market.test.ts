@@ -6,12 +6,12 @@ const market = { start: "2026-11-12", end: "2026-12-11", close: "622.18", stock:
 const now = Date.parse("2026-12-12T03:30Z");
 const signal = new AbortController().signal;
 const key = "fake-token";
-const bar = { ticker: "META", adjusted: false, results: [{ t: Date.parse("2026-12-11T05:00Z"), c: 622.179 }] };
+const bar = { symbol: "META", from: market.end, close: 622.179 };
 const story = { published_utc: "2026-12-12T00:30:00Z", title: "Meta update", article_url: "https://news.example/meta", tickers: ["META"] };
 
 function check(bars: unknown, articles: unknown) {
   return massiveMarket("META", market, now, signal, key, async (url) => {
-    const data = url.includes("/aggs/") ? bars : articles;
+    const data = url.includes("/open-close/") ? bars : articles;
     if (data instanceof Error) throw data;
     return Response.json(data);
   });
@@ -33,7 +33,7 @@ test("two authenticated GETs use the same Eastern day, and closes agree to the c
   const calls: [string, RequestInit][] = [];
   const result = await massiveMarket("META", market, now, signal, key, async (url, init) => {
     calls.push([url, init]);
-    return Response.json(url.includes("/aggs/") ? bar : { results: [story] });
+    return Response.json(url.includes("/open-close/") ? bar : { results: [story] });
   });
   expect(calls).toHaveLength(2);
   for (const [url, init] of calls) {
@@ -44,7 +44,7 @@ test("two authenticated GETs use the same Eastern day, and closes agree to the c
     expect(init.signal).toBe(signal);
     expect(new Headers(init.headers).get("authorization")).toBe("Bearer " + key);
   }
-  expect(calls.map(([url]) => url)).toContain("https://api.polygon.io/v2/aggs/ticker/META/range/1/day/2026-12-11/2026-12-11?adjusted=false&limit=1");
+  expect(calls.map(([url]) => url)).toContain("https://api.polygon.io/v1/open-close/META/2026-12-11?adjusted=false");
   const news = new URL(calls.find(([url]) => url.includes("/reference/news?"))![0]);
   expect(news.searchParams.get("ticker")).toBe("META");
   expect(Date.parse(news.searchParams.get("published_utc.gte")!)).toBe(Date.parse("2026-12-11T05:00Z"));
@@ -57,7 +57,7 @@ test("two authenticated GETs use the same Eastern day, and closes agree to the c
 
 test("failures are sanitized and preserve the other feed, including both conflicting prices", async () => {
   const failed = Error("Bearer " + key);
-  const mismatch = await check({ ...bar, results: [{ ...bar.results[0], c: 622.19 }] }, failed);
+  const mismatch = await check({ ...bar, close: 622.19 }, failed);
   expect(mismatch.conflicts.join()).toContain("622.18");
   expect(mismatch.conflicts.join()).toContain("622.19");
   expect(mismatch.checks.join()).toMatch(/新闻.*失败/);
@@ -71,7 +71,7 @@ test("failures are sanitized and preserve the other feed, including both conflic
 });
 
 test("adjusted, mismatched and stale bars cannot confirm or contradict a price", async () => {
-  for (const bad of [{ adjusted: true }, { ticker: "SPY" }, { results: [{ t: Date.parse("2026-12-11T04:59Z"), c: 600 }] }]) {
+  for (const bad of [{ adjusted: true }, { symbol: "SPY" }, { from: "2026-12-10", close: 600 }, { close: 0 }]) {
     const result = await check({ ...bar, ...bad }, { results: [] });
     expect(result.conflicts).toEqual([]);
     expect(result.checks.join()).toContain("日线核对失败");
@@ -90,9 +90,11 @@ test("only recent public links for the right ticker survive, with at most four l
     { title: key },
   ];
   const valid = [12, 13, 14, 15, 16].map((hour) => ({
-    ...story, published_utc: `2026-12-11T${hour}:00:00Z`, article_url: story.article_url + hour,
+    ...story,
+    published_utc: `2026-12-11T${hour}:00:00Z`,
+    article_url: story.article_url + hour,
   }));
-  const { leads } = await check(bar, { results: [...invalid.map((item) => ({ ...story, ...item })), ...valid] });
+  const { leads } = await check(bar, { results: [...invalid.map((item) => ({ ...story, ...item })), story, ...valid] });
   expect(leads).toHaveLength(4);
   expect(leads[0]).toContain("11:00 ET 盘中");
   expect(leads[3]).toContain("08:00 ET 盘前");
@@ -106,12 +108,17 @@ test("news published at the early close is labeled after market", async () => {
   expect(result.leads.join()).toContain("13:00 ET 盘后");
 });
 
-test("summer trading days begin at 04:00 UTC, and provider errors are never quoted", async () => {
+test("summer news windows begin at 04:00 UTC, and provider errors are never quoted", async () => {
   const day = "2026-06-15";
-  const summerBar = { ...bar, results: [{ t: Date.parse(day + "T04:00Z"), c: 622.18 }] };
-  const read: Reader = async (url) =>
-    url.includes("/aggs/") ? Response.json(summerBar) : Response.json({ status: "ERROR", message: key, results: [] });
+  const summerBar = { ...bar, from: day };
+  let newsUrl = "";
+  const read: Reader = async (url) => {
+    if (url.includes("/open-close/")) return Response.json(summerBar);
+    newsUrl = url;
+    return Response.json({ status: "ERROR", message: key, results: [] });
+  };
   const result = await massiveMarket("META", { ...market, end: day }, Date.parse(day + "T22:00Z"), signal, key, read);
+  expect(newsUrl).toContain("2026-06-15T04:00:00.000Z");
   expect(result.checks.join()).toContain("一致");
   expect(result.checks.join()).toContain("新闻查询失败");
   expect(JSON.stringify(result)).not.toContain(key);
