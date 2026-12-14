@@ -116,9 +116,11 @@ export async function runAtw(args: string[], root: string): Promise<number> {
         let voice: VoiceItem | undefined;
         const code = await review(root, args.slice(2), undefined, {
           log: (line) => lines.push(line),
+          notice: (notice) => console.log(JSON.stringify({ notice })),
+          progress: (progress) => console.log(JSON.stringify({ progress })),
           voice: async (item) => { voice = item; },
         });
-        print({ text: lines.join("\n"), voice });
+        console.log(JSON.stringify({ text: lines.join("\n"), voice }));
         return code;
       }
       return await review(root, args.slice(1));
@@ -166,8 +168,13 @@ export async function runAtw(args: string[], root: string): Promise<number> {
       const briefId = saveBrief(root, brief);
       const file = writeBoard(root);
       const voice = researchSpeech(brief);
-      if (option !== "--pi") await announceVoice(voice);
-      return print({ ...result, briefId, saved: true, file, ...(option === "--pi" ? { voice } : {}) });
+      const saved = { ...result, briefId, saved: true, file };
+      if (option === "--pi") {
+        const { reviewScope } = await import("./atw-review");
+        return print({ ...saved, voice, scope: reviewScope(root) });
+      }
+      await announceVoice(voice);
+      return print(saved);
     }
     if (command === "skills" && args.length === 1) {
       for (const s of catalog()) console.log("atw:" + s.name + " · " + s.digest.slice(0, 10) + " · " + s.description);
@@ -235,6 +242,13 @@ export async function runAtw(args: string[], root: string): Promise<number> {
         }
       }
       if (positionals.length !== 1) throw new Error('请将一个问题放在引号内，例如 just atw ask "研究 NVDA" --open');
+      if (values.review) {
+        const { reviewScope } = await import("./atw-review");
+        const { scopeNote } = await import("../extensions/atw/review-progress");
+        const scope = reviewScope(root);
+        if (scope === "invalid") throw Error(scopeNote.invalid);
+        if (scope === "research") console.log(scopeNote.research);
+      }
       const { ask } = await import("../extensions/atw/ask");
       const brief = await ask(root, {
         question: positionals[0],

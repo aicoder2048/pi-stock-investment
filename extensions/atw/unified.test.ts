@@ -268,6 +268,18 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
     await review("XYZ", ctx);
     expect(audio.map(a => a.item.kind)).toEqual(["research", "research", "decision", "research"]);
     expect(await roster()).toContain("评估未完成");
+    expect(await roster()).toContain("portfolio.json");
+    expect(await roster()).toContain("/atw:review XYZ");
+    const count = calls().length;
+    await review("XYZ", ctx);
+    expect(calls()).toHaveLength(count);
+    rmSync(join(root, "portfolio.json"));
+    await invoke("atw_brief", brief);
+    expect(await roster()).toContain("仅研究");
+    await review("XYZ", ctx);
+    expect(await roster()).toContain("未形成决议");
+    expect(audio.at(-1)?.item.kind).toBe("research");
+    expect(audio.at(-1)?.item.brief).toContain("只核查收盘方向");
     expect(await roster()).not.toContain("/atw:review XYZ");
   } finally {
     for (const key of ["COMMITTEE_JUST", "COMMITTEE_NOTIFY", "COMMITTEE_VOICE", "COMMITTEE_REPORT"]) {
@@ -308,3 +320,32 @@ test.skipIf(process.platform !== "darwin")("changes speaks a new review verdict 
   expect(spoken[0]).toContain("需要修改");
   expect(spoken[0]).not.toContain("进场价");
 }, 30000);
+
+test("review streams committed steps and warns before work when no holdings are configured", () => {
+  rmSync(join(root, "portfolio.json"));
+  const result = command("atw", "review", "--pi", symbol, "--local-prices");
+  expect(result.code, result.err).toBe(0);
+  expect(result.out).toContain("portfolio.json");
+  const lines = result.out.trim().split("\n").map(line => JSON.parse(line));
+  const events = lines.filter(e => e.progress).map(e => e.progress);
+  expect(events[0].portfolio).toBe(false);
+  expect(events.some(p => p.steps.at(-1)?.key === "macro" && !p.steps.at(-1)?.end)).toBe(true);
+  expect(events.at(-1).steps.map((s: any) => s.key)).toEqual(["roster", "macro", "summary"]);
+  expect(events.at(-1).steps.every((s: any) => s.end >= s.start)).toBe(true);
+  expect(lines[0].notice).toContain("portfolio.json");
+  expect(lines.at(-1).text).not.toContain("规划中");
+  expect(lines.at(-1).text).not.toContain("恢复命令");
+  expect(lines.at(-1).voice.kind).toBe("research");
+  expect(calls().map(c => c.recipe)).not.toContain("risk-management");
+});
+
+test("invalid holdings fail before a model is called and never echo the account input", () => {
+  writeFileSync(join(root, "portfolio.json"), JSON.stringify({account_equity: "private value", positions: []}));
+  for (const args of [["review", symbol, "--local-prices"], ["auto", question, "--review"]]) {
+    const result = command("atw", ...args);
+    expect(result.code).not.toBe(0);
+    expect(result.err).toContain("portfolio.json");
+    expect(result.err).not.toContain("private value");
+    expect(existsSync(join(root, "calls"))).toBeFalse();
+  }
+});

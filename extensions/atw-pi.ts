@@ -7,6 +7,7 @@ import { hostSchema, researchExperts } from "./atw/schemas";
 import { voiceEvent, type VoiceItem } from "./lib/voice-item";
 import { registerAtwCommand } from "./lib/atw-command";
 import { EXPERTS, registerCommittee, runProcess } from "./committee";
+import { scopeNote, type ReviewProgress, type ReviewScope } from "./atw/review-progress";
 import type { CommitteePhase } from "./committee-board";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
@@ -108,10 +109,11 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
       const checking = { stage: "research" } as const;
       update(key, checking);
       if (contexts.get(key) !== args.contextId) throw Error("请先在本会话获取对应的研究资料。");
-      const { voice, ...result } = await invoke(["brief", "-", "--pi"], signal, JSON.stringify(args));
+      const { voice, scope, ...result } = await invoke(["brief", "-", "--pi"], signal, JSON.stringify(args));
       if (phases.get(key) !== checking) throw Error("本会话的研究资料已改变，请重新核查。");
       if (result.saved && result.hasClose && result.answer && result.status !== "conflict") {
-        update(key, { stage: "ready", symbol: result.symbol, id: result.briefId });
+        update(key, { stage: "ready", symbol: result.symbol, id: result.briefId, scope });
+        ctx.ui.notify(scopeNote[scope as ReviewScope], scope === "portfolio" ? "info" : "warning");
         result.reviewCommand = "/atw:review " + result.symbol;
       } else {
         update(key, { stage: "blocked", symbol: result.symbol });
@@ -126,29 +128,61 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
       const [symbol, flag, ...extra] = args.trim().split(/\s+/);
       const key = ctx.sessionManager.getSessionId();
       const brief = phases.get(key);
+      if (brief?.stage === "assessing") {
+        ctx.ui.notify(brief.symbol + " 正在评估，请用 /atw:experts 查看进度。", "info");
+        return;
+      }
       if (brief?.stage !== "ready" || symbol.toUpperCase() !== brief.symbol || extra.length || (flag && flag !== "--follow")) {
         ctx.ui.notify("请先在本会话交付对应股票的简报，再用 /atw:review 股票代码 [--follow]。", "error");
         return;
       }
-      const pending = { stage: "assessing", symbol: brief.symbol } as const;
+      const pending: Extract<CommitteePhase, { stage: "assessing" }> = {
+        stage: "assessing", symbol: brief.symbol, startedAt: Date.now(),
+      };
       update(key, pending);
-      ctx.ui.notify("ATW 正在评估 " + brief.symbol + "，仅供研究。", "info");
+      ctx.ui.notify("ATW 正在核对 " + brief.symbol + " 的评估条件。", "info");
       const result = await runProcess("bun", [cli, "review", "--pi", brief.symbol, "--brief", brief.id, ...(flag ? [flag] : [])], {
         cwd: root,
         timeoutMs: 3600000,
+        onLine(line) {
+          if (phases.get(key) !== pending || !line.startsWith("{")) return;
+          let event: { notice?: string; progress?: ReviewProgress };
+          try {
+            event = JSON.parse(line);
+          } catch {
+            return;
+          }
+          if (event.notice && (!brief.scope || event.notice !== scopeNote[brief.scope])) ctx.ui.notify(event.notice, "info");
+          if (!event.progress) return;
+          pending.progress = event.progress;
+          refresh();
+        },
         env: {
           COMMITTEE_VOICE: "off",
           ...(ctx.model ? { PI_MODEL: ctx.model.provider + "/" + ctx.model.id, REVIEW_MODEL: "" } : {}),
         },
       });
       if (phases.get(key) !== pending) return;
-      update(key, { stage: result.ok ? "finished" : "failed", symbol: brief.symbol });
-      const report = result.stdout.trim() ? JSON.parse(result.stdout) : undefined;
-      if (result.ok) publish(key, report?.voice);
-      ctx.ui.notify(
-        [report?.text, result.ok ? "" : result.stderr.trim() || "评估未完成"].filter(Boolean).join("\n"),
-        result.ok ? "info" : "error",
-      );
+      if (!result.ok && !pending.progress && result.stderr.includes(scopeNote.invalid)) {
+        update(key, { ...brief, scope: "invalid" });
+        ctx.ui.notify(scopeNote.invalid + " 修正后可再次输入 /atw:review " + brief.symbol + "。", "error");
+        return;
+      }
+      let report: { text: string; voice?: VoiceItem } | undefined;
+      try {
+        const last = JSON.parse(result.stdout.trim().split("\n").at(-1) || "null");
+        if (typeof last?.text === "string") report = last;
+      } catch {
+        report = undefined;
+      }
+      const ok = result.ok && !!report?.voice;
+      update(key, {
+        stage: ok ? "finished" : "failed", symbol: brief.symbol, progress: pending.progress,
+        result: ok ? report?.voice?.kind : undefined, endedAt: Date.now(),
+      });
+      if (ok) publish(key, report?.voice);
+      const error = result.timedOut ? "评估超时，请先检查 ATW 看板中的任务状态。" : result.stderr.trim() || "评估未完成，请查看 ATW 看板。";
+      ctx.ui.notify([report?.text, ok ? "" : error].filter(Boolean).join("\n"), ok ? "info" : "error");
     },
   }, "atw-review");
 }

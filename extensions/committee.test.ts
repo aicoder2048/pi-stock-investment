@@ -334,6 +334,43 @@ describe("Pi expert grid", () => {
     }
   });
 
+  test("formal assessment replaces stale cards, shows long waits, and stops the clock", async () => {
+    const grid = await startGrid();
+    try {
+      await grid.research();
+      const now = Date.now();
+      const progress = {
+        startedAt: now - 420000, portfolio: true, jobs: ["macro"],
+        steps: [
+          { key: "roster", start: now - 420000, end: now - 416000 },
+          { key: "macro", start: now - 416000, end: now - 400000 },
+          { key: "draft", start: now - 400000, end: now - 380000 },
+          { key: "risk", start: now - 380000 },
+        ],
+      };
+      grid.setPhase({ stage: "assessing", symbol: "NVDA", startedAt: progress.startedAt, progress });
+      const text = grid.render(115, 42);
+      expect(text).toContain("等待较久");
+      expect(text).toMatch(/风险经理.*分析中/);
+      expect(text).toContain("1/1");
+      expect(text).not.toContain("fa_overview");
+      expect((await grid.run("", "atw:experts")).text).toMatch(/风险经理.*分析中/);
+      await grid.run("active");
+      expect(grid.render()).toContain("风险经理");
+      await grid.run("2");
+      grid.setPhase({ stage: "failed", symbol: "NVDA", progress, endedAt: now });
+      expect(grid.render()).toMatch(/风险经理.*失败/);
+      expect(grid.render()).not.toContain("分析中");
+      grid.setPhase({ stage: "finished", symbol: "NVDA", result: "research",
+        progress: { startedAt: now, portfolio: false, jobs: [], steps: [] }, endedAt: now });
+      expect(grid.render()).toContain("未形成决议");
+      expect(grid.render()).not.toMatch(/待规则|待方案|已交报告/);
+      expect((await grid.run("", "atw:experts")).text).toContain("未执行");
+    } finally {
+      await grid.event("session_shutdown");
+    }
+  });
+
   test("validates whole arguments, offers completions and remembers only explicit choices", async () => {
     const grid = await startGrid();
     const complete = grid.commands.get("atw:experts-grid").getArgumentCompletions;

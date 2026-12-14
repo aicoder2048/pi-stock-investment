@@ -141,6 +141,7 @@ test("Pi speaks a saved brief once, respects mute during review and never replay
   const event = { sessionId: "a", item: { kind: "research", brief: "研究摘要", full: "研究全文" } };
   const end = { messages: [{ role: "assistant", content: [{ type: "text", text: "## 投委会决议\n未经核验的判断" }] }] };
   await emit("session_start");
+  if (process.platform === "darwin") expect(tips.at(-1)).toContain("/atw:voice status");
   await command("local");
   await command("on");
   await emit("agent_start");

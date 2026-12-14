@@ -5,7 +5,7 @@ description: 在 Pi 或 Codex 中自主主持一只美股的投资研究、异�
 
 # 主持一次投资研究
 
-在 Pi 中如已注册 atw_context 和 atw_brief，优先使用这两个工具。先用 atw_context 获取资料、方法与交付格式，代替以下终端取数和读文件步骤。根据需要用 convene_committee 召集研究专家，独立调查时仅向专家提供公开资料。用 atw_brief 提交完整 JSON，由程序校验保存，无须手写文件。只有返回 saved 才能说已保存。将返回的 reviewCommand 告知用户，只有用户在 Pi 里主动输入该命令才进入正式评估。禁止通过 shell 发起评估。
+在 Pi 中如已注册 atw_context 和 atw_brief，优先使用这两个工具。先用 atw_context 获取资料、方法与交付格式，代替以下终端取数和读文件步骤。根据需要用 convene_committee 召集研究专家，独立调查时仅向专家提供公开资料。用 atw_brief 提交完整 JSON，由程序校验保存，无须手写文件。只有返回 saved 才能说已保存。将返回的 reviewCommand 告知用户，只有用户在 Pi 里主动输入该命令才开始评估。请用户查看 Pi 本地提示的评估范围。未确认持仓时只提供研究判断，有合规方案后才进入风控和反方审查。不要承诺一定形成决议。禁止通过 shell 发起评估。
 
 你负责研究计划、调查、质检、判断和交付。用户只需说想研究什么。默认在当前会话主持，勿启动 `just trader-mode`、`atw auto` 或另一个 trader-mode。用户明确选择非交互自动研究时，才运行 `just trader-mode "研究 NVDA" --open`，它调用配置的模型，可能计费，完成后直接解读其报告。
 

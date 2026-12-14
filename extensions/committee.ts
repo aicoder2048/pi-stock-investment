@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { completeArgs, registerAtwCommand } from "./lib/atw-command";
 import { defaultLayout, layouts, readLayout, saveLayout, type GridLayout } from "./committee-layout";
-import { boardSummary, briefTitle, isActive, renderBoard, seconds, phaseLabel, rosterText, type CommitteePhase, type MemberState } from "./committee-board";
+import { boardSummary, briefTitle, isActive, renderBoard, seconds, phaseLabel, visibleMembers, rosterText, type CommitteePhase, type MemberState } from "./committee-board";
 
 // ============================================================================
 // Expert roster — add a worker here and give it a justfile recipe
@@ -102,6 +102,7 @@ export function runProcess(
     let timedOut = false;
     let aborted = false;
     let pending = "";
+    child.stdout.setEncoding("utf8");
     child.stdout.on("data", (d) => {
       stdout += d;
       if (!opts.onLine) return;
@@ -464,7 +465,7 @@ export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (ses
 
   const refresh = () => {
     tui?.requestRender?.();
-    const anyActive = activeSession && team(activeSession).some((m) => isActive(m.status));
+    const anyActive = activeSession && (getPhase(activeSession).stage === "assessing" || team(activeSession).some((m) => isActive(m.status)));
     if (anyActive && !ticker) ticker = setInterval(() => tui?.requestRender?.(), 1000);
     if (!anyActive && ticker) {
       clearInterval(ticker);
@@ -481,10 +482,10 @@ export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (ses
       tui = t;
       return {
         render(width: number) {
-          const phase = phaseLabel(getPhase(key));
+          const phase = getPhase(key);
           return [
-            truncateToWidth(theme.fg("accent", `ATW · ${phase}`), width),
-            ...renderBoard(members, width, theme, { layout, rows: t.terminal?.rows }),
+            truncateToWidth(theme.fg("accent", `ATW · ${phaseLabel(phase)}`), width),
+            ...renderBoard(visibleMembers(members, phase), width, theme, { layout, rows: t.terminal?.rows }),
           ];
         },
         invalidate() {},
@@ -496,7 +497,10 @@ export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (ses
         const model = ctx.model?.id ?? "无模型";
         const pct = ctx.getContextUsage?.()?.percent ?? 0;
         const filled = Math.max(0, Math.min(10, Math.round(pct / 10)));
-        const left = theme.fg("dim", ` ${model}`) + theme.fg("muted", " · ") + theme.fg("accent", "投委会") + theme.fg("muted", " · ") + theme.fg("text", boardSummary(members));
+        const phase = getPhase(key);
+        const summary = phase.stage === "assessing" || phase.stage === "finished" || phase.stage === "failed"
+          ? phaseLabel(phase) : boardSummary(members);
+        const left = theme.fg("dim", ` ${model}`) + theme.fg("muted", " · ") + theme.fg("accent", "投委会") + theme.fg("muted", " · ") + theme.fg("text", summary);
         const right = theme.fg("dim", `上下文 [${"#".repeat(filled)}${"-".repeat(10 - filled)}] ${Math.round(pct)}% `);
         const pad = " ".repeat(Math.max(1, width - visibleWidth(left) - visibleWidth(right)));
         return [truncateToWidth(left + pad + right, width)];

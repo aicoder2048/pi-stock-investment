@@ -6,6 +6,7 @@ import type { VoiceItem } from "../extensions/lib/voice-item";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parseAtwReviewArgs, pinInput, type AssessmentWorker } from "../extensions/atw-review";
+import { scopeNote, trackAssessment, type ReviewProgress, type ReviewScope } from "../extensions/atw/review-progress";
 import { createAssess } from "../extensions/atw/assess";
 import type { Snapshot, Submission } from "../extensions/atw/contracts";
 import { currentSnapshot } from "../extensions/atw/inputs";
@@ -63,7 +64,30 @@ export function requests(root: string, args: string[], env = process.env) {
   return { values, inputs };
 }
 
-async function evidence(root: string, symbol: string, local: boolean, now: number): Promise<Snapshot> {
+function reviewAccount(root: string) {
+  if (!existsSync(join(root, "portfolio.json"))) return { account: null, maxRisk: 0 };
+  try {
+    const account = resolvePortfolio({}, root);
+    const limit = account.limits.max_trade_risk_pct ?? DEFAULT_LIMITS.max_trade_risk_pct;
+    const maxRisk = account.equity * limit / 100;
+    if (!Number.isFinite(limit) || limit > 100 || limit <= 0 || !Number.isFinite(maxRisk) || maxRisk <= 0 ||
+        account.positions.some(p => !p.symbol.trim() || p.symbol === "UNDEFINED" || p.symbol === "NULL"))
+      throw Error("invalid portfolio");
+    return { account, maxRisk };
+  } catch {
+    throw Error(scopeNote.invalid);
+  }
+}
+
+export function reviewScope(root: string): ReviewScope {
+  try {
+    return reviewAccount(root).account ? "portfolio" : "research";
+  } catch {
+    return "invalid";
+  }
+}
+
+async function evidence(root: string, symbol: string, local: boolean, now: number, allocation: ReturnType<typeof reviewAccount>): Promise<Snapshot> {
   const latest = lastClosedDate("yahoo", "America/New_York", now);
   const day = isTradingDay(latest) ? latest : prevTradingDay(latest);
   let prices = reviewWindow(root, symbol, day);
@@ -72,11 +96,7 @@ async function evidence(root: string, symbol: string, local: boolean, now: numbe
     prices = reviewWindow(root, symbol, day);
   }
   if (!prices.prices) throw Error(prices.finding + " " + prices.next);
-  const account = existsSync(join(root, "portfolio.json")) ? resolvePortfolio({}, root) : null;
-  const limit = account?.limits.max_trade_risk_pct ?? DEFAULT_LIMITS.max_trade_risk_pct;
-  const maxRisk = account ? (account.equity * limit) / 100 : 0;
-  if (account && (!Number.isFinite(limit) || limit > 100 || !Number.isFinite(maxRisk) || maxRisk <= 0))
-    throw Error("持仓权益或风险上限无效");
+  const { account, maxRisk } = allocation;
   const snapshot = currentSnapshot(
     {
       asOf: new Date(now).toISOString(),
@@ -101,8 +121,13 @@ function announce(title: string, text: string) {
     });
 }
 
-type ReviewOutput = { log(text: string): void; voice(item: VoiceItem): Promise<void> };
-const terminal: ReviewOutput = { log: console.log, voice: announceVoice };
+type ReviewOutput = {
+  log(text: string): void;
+  voice(item: VoiceItem): Promise<void>;
+  notice(text: string): void;
+  progress?(progress: ReviewProgress): void;
+};
+const terminal: ReviewOutput = { log: console.log, notice: console.log, voice: announceVoice };
 
 const action = { approve: "批准", reject: "否决", defer: "暂缓" };
 function conclusion(r: BoardRun) {
@@ -192,7 +217,9 @@ export async function review(root: string, args: string[], worker?: AssessmentWo
   for (const { symbol, question, model } of inputs) {
     try {
       const intraday = !!values.intraday;
-      const snapshot = await evidence(root, symbol, !!values["local-prices"], Date.now());
+      const allocation = reviewAccount(root);
+      output.notice(scopeNote[allocation.account ? "portfolio" : "research"]);
+      const snapshot = await evidence(root, symbol, !!values["local-prices"], Date.now(), allocation);
       const handoff = values.brief && loadHandoff(root, values.brief[0], symbol, snapshot);
       const request: Submission = {
         ...(handoff ? { handoff } : {}),
@@ -209,8 +236,13 @@ export async function review(root: string, args: string[], worker?: AssessmentWo
       const ledger = new Ledger(path);
       try {
         const { caseId, runId } = ledger.submit(request);
-        output.log(`${symbol} · ATW 议题 ${caseId} · 研究经理规划中 · 仅供研究\n恢复命令 just atw resume ${runId}`);
-        const run = await ledger.resume(runId, createAssess(root, worker), (input) => currentSnapshot(input.snapshot, root));
+        if (!output.progress) output.notice(`${symbol} · ATW 议题 ${caseId} · 研究经理规划中 · 仅供研究\n恢复命令 just atw resume ${runId}`);
+        const assess = createAssess(root, worker);
+        const run = await ledger.resume(
+          runId,
+          output.progress ? trackAssessment(assess, output.progress) : assess,
+          (input) => currentSnapshot(input.snapshot, root),
+        );
         writeBoard(root);
         if (run.state !== "done" || !run.result) throw Error(run.error || run.state);
         await deliver(root, path, runId, request, !!values["quiet-if-same"], output);

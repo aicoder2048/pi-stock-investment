@@ -132,6 +132,9 @@ export default function voiceExtension(pi: ExtensionAPI, makePlayer = createPlay
     if (!ctx.hasUI) return;
     session = ctx.sessionManager.getSessionId();
     ui = ctx.ui;
+    const voice = engine === "edge" ? "微软在线语音，播报文字会发送给微软" : "Mac 本地语音";
+    const setting = mode === "off" ? "已关闭" : modes[mode] + " · " + voice + " " + voiceName(engine);
+    if (process.platform === "darwin") ui.notify("语音 · " + setting + " · /atw:voice status", "info");
   });
   pi.on("session_shutdown", async () => reset());
   pi.on("agent_start", async () => {

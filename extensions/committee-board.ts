@@ -1,3 +1,5 @@
+import type { ReviewProgress, ReviewScope } from "./atw/review-progress";
+import type { VoiceItem } from "./lib/voice-item";
 import { researchExperts } from "./atw/schemas";
 import { defaultLayout, type GridLayout } from "./committee-layout";
 import type { ExpertId } from "./committee";
@@ -20,6 +22,7 @@ export interface MemberState {
   role: "主持" | "专家";
   covers: string;
   status: MemberStatus;
+  reviewLabel?: string;
   /** When the current run started (ms epoch); undefined when idle. */
   startedAt?: number;
   /** Duration of the last finished run, in ms. */
@@ -87,6 +90,7 @@ export function briefTitle(request: string): string {
 
 function statusLine(m: MemberState, now: number): string {
   const st = STATUS[m.status];
+  if (m.reviewLabel) return m.reviewLabel;
   const time = m.startedAt !== undefined ? ` ${seconds(now - m.startedAt)}` : m.lastMs !== undefined && m.status !== "idle" ? ` ${seconds(m.lastMs)}` : "";
   const count = m.toolCount > 0 ? (m.role === "主持" ? ` · 召集 ${m.toolCount} 次` : ` · 工具 ${m.toolCount} 次`) : "";
   return `${st.icon} ${st.label}${time}${count}`;
@@ -102,7 +106,7 @@ const reviewRoles = new Map(Object.entries(reviewConditions));
 
 export function renderCard(m: MemberState, index: number, width: number, theme: BoardTheme, now = Date.now(), colors = true, compact = false): string[] {
   compact ||= width < 3;
-  const review = reviewRoles.get(m.id);
+  const review = m.status === "idle" && !m.reviewLabel ? reviewRoles.get(m.id) : undefined;
   const status = review ? "◇ " + review.wait : statusLine(m, now);
   const title = theme.bold(m.name) + "  " + theme.fg(review ? "muted" : STATUS[m.status].color, status);
   const { br, bg, reset } = hue(index, colors);
@@ -149,7 +153,7 @@ export function renderBoard(
   const workers = members.filter(m => m.role === "专家");
   const research = workers.filter(m => !reviewRoles.has(m.id));
   const experts = layout === "active"
-    ? research.filter(m => m.status === "running")
+    ? workers.filter(m => m.status === "running")
     : [...research, ...workers.filter(m => reviewRoles.has(m.id))];
   if (!experts.length) return lines;
   const cols = workerColumns(experts.length, width, layout === "active" ? undefined : layout);
@@ -176,21 +180,94 @@ export function boardSummary(members: MemberState[], now = Date.now()): string {
 
 export type CommitteePhase =
   | { stage: "research" }
-  | { stage: "ready"; symbol: string; id: string }
-  | { stage: "blocked" | "assessing" | "finished" | "failed"; symbol: string };
+  | { stage: "ready"; symbol: string; id: string; scope?: ReviewScope }
+  | { stage: "blocked"; symbol: string }
+  | { stage: "assessing"; symbol: string; progress?: ReviewProgress; startedAt: number }
+  | { stage: "finished" | "failed"; symbol: string; progress?: ReviewProgress; endedAt: number; result?: VoiceItem["kind"] };
 
-export function phaseLabel(phase: CommitteePhase): string {
+const longWaitMs = 3 * 60_000;
+const reviewSteps: Record<string, string> = {
+  roster: "研究经理分工", draft: "投资经理拟案", summary: "投资经理汇总", decision: "投资经理决议",
+  technical: "技术分析", fundamental: "基本面研究", sentiment: "情绪与资金", macro: "宏观研究", news: "新闻核查",
+  backtest: "策略回测", risk: "风控审查", redteam: "反方审查",
+};
+
+function jobCount(p: ReviewProgress) {
+  const jobs = p.jobs;
+  if (!jobs) return "";
+  if (!jobs.length) return " · 复用简报，未另派专家";
+  const done = p.steps.filter(s => s.end && jobs.includes(s.key)).length;
+  return ` · 专家 ${done}/${jobs.length}`;
+}
+
+export function phaseLabel(phase: CommitteePhase, now = Date.now()): string {
   switch (phase.stage) {
     case "research": return "自主研究";
-    case "ready": return `${phase.symbol} 简报已保存 · /atw:review ${phase.symbol} 送审，可加 --follow 复评`;
+    case "ready": {
+      const command = `${phase.symbol} 简报已保存 · /atw:review ${phase.symbol}`;
+      if (phase.scope === "research") return `${phase.symbol} 仅研究 · 缺 portfolio.json · /atw:review ${phase.symbol} 复核`;
+      if (phase.scope === "invalid") return `${phase.symbol} 评估未完成 · 请修正 portfolio.json 后输入 /atw:review ${phase.symbol}`;
+      return command + " 送审，可加 --follow 复评";
+    }
     case "blocked": return `${phase.symbol} 暂不能送审 · 请核查证据缺口与分歧`;
-    case "assessing": return `${phase.symbol} 正式评估中`;
-    case "finished": return `${phase.symbol} 评估已结束 · 结果见 ATW 看板`;
+    case "assessing": {
+      const p = phase.progress;
+      const last = p?.steps.at(-1);
+      const label = p && !p.portfolio ? "仅研究" : "正式评估中";
+      const total = seconds(now - phase.startedAt);
+      if (!last || !p) return `${phase.symbol} ${label} · 核对资料 ${total}${now - phase.startedAt >= longWaitMs ? " · 等待较久" : ""}`;
+      const elapsed = now - (last.end ?? last.start);
+      const slow = elapsed >= longWaitMs ? " · 等待较久" : "";
+      const step = last.end ? "整理结果" : reviewSteps[last.key] ?? last.key;
+      return `${phase.symbol} ${label} · ${step} ${seconds(elapsed)}${slow}${jobCount(p)} · 总计 ${total}`;
+    }
+    case "finished": {
+      const outcome = phase.result === "decision" ? "正式决议已保存" : "仅研究，未形成决议";
+      const detail = phase.progress ? jobCount(phase.progress) + " · 用时 " + seconds(phase.endedAt - phase.progress.startedAt) : "";
+      return `${phase.symbol} 评估已结束 · ${outcome}${detail}`;
+    }
     case "failed": return `${phase.symbol} 评估未完成 · 请查看错误提示`;
   }
 }
 
+export function visibleMembers(members: MemberState[], phase: CommitteePhase): MemberState[] {
+  if (phase.stage !== "assessing" && phase.stage !== "finished" && phase.stage !== "failed") return members;
+  const p = phase.progress;
+  const ended = phase.stage !== "assessing";
+  const steps = [...(p?.steps ?? [])].reverse();
+  return members.map((m): MemberState => {
+    const chair = m.role === "主持";
+    const row: MemberState = { ...m, activity: "", task: "", toolCount: 0, startedAt: undefined, lastMs: undefined, runs: 0, status: "idle" };
+    const step = steps.find(s => chair ? ["draft", "summary", "decision"].includes(s.key) : s.key === m.id);
+    if (step) {
+      row.runs = 1;
+      row.task = reviewSteps[step.key];
+      const stop = step.end ?? (ended ? phase.endedAt : undefined);
+      if (stop !== undefined) {
+        row.status = !step.end ? "failed" : chair ? "answered" : "done";
+        row.lastMs = stop - step.start;
+      } else {
+        row.status = chair ? "thinking" : "running";
+        row.startedAt = step.start;
+      }
+    } else if (ended || (reviewRoles.has(m.id) && p && !p.portfolio)) {
+      row.reviewLabel = "未执行";
+      row.task = p && !p.portfolio && reviewRoles.has(m.id) ? "仅研究，未确认持仓" : row.covers;
+    } else if (chair) {
+      row.reviewLabel = "等待研究资料";
+    } else if (!reviewRoles.has(m.id)) {
+      row.reviewLabel = !p?.jobs ? "待分工" : p.jobs.includes(m.id) ? "排队中" : "未派工";
+      row.task = row.covers;
+    }
+    return row;
+  });
+}
+
 export function rosterText(members: MemberState[], phase: CommitteePhase): string {
+  members = visibleMembers(members, phase);
+  if (phase.stage === "assessing" || phase.stage === "finished" || phase.stage === "failed") {
+    return [phaseLabel(phase), ...members.map(m => m.name + " · " + statusLine(m, Date.now()))].join("\n");
+  }
   const research = members.filter((m) => researchExperts.some((id) => id === m.id));
   return [
     "圆桌派 · ATW 投委会 · atw:trader-mode",
