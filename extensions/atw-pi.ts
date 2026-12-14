@@ -19,7 +19,7 @@ export default function atwPi(pi: ExtensionAPI) {
 export function registerResearch(pi: ExtensionAPI, root: string) {
   const contexts = new Map<string, string>();
   const phases = new Map<string, CommitteePhase>();
-  const refresh = registerCommittee(pi, (key) => phases.get(key) ?? { stage: "research" });
+  const refresh = registerCommittee(pi, root, (key) => phases.get(key) ?? { stage: "research" });
   function update(key: string, phase: CommitteePhase) {
     phases.set(key, phase);
     refresh();

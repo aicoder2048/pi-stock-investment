@@ -1,4 +1,3 @@
-// Pi renders the full ATW roster on request and cards for active research workers.
 import { researchExperts } from "./atw/schemas";
 import type { ExpertId } from "./committee";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";

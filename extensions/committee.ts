@@ -1,4 +1,3 @@
-// Pi uses the ATW research tools. Formal review calls the worker functions directly.
 import { researchExperts } from "./atw/schemas";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
@@ -6,8 +5,7 @@ import { Type } from "typebox";
 import { isDeepStrictEqual } from "node:util";
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { boardSummary, briefTitle, isActive, renderBoard, seconds, phaseLabel, rosterText, type CommitteePhase, type MemberState } from "./committee-board";
 
 // ============================================================================
@@ -138,14 +136,6 @@ const MAX_REPORT = 15_000;
 export function cleanReport(text: string): string {
   const t = text.replace(ANSI, "").trim();
   return t.length > MAX_REPORT ? `${t.slice(0, MAX_REPORT)}\n\n[报告过长，已截断到前 ${MAX_REPORT} 字]` : t;
-}
-
-function projectDir(fallback: string): string {
-  try {
-    return resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  } catch {
-    return fallback;
-  }
 }
 
 async function ollamaUp(signal?: AbortSignal): Promise<boolean> {
@@ -458,7 +448,7 @@ export default async function committeeExtension(pi: ExtensionAPI) {
   atwPi(pi);
 }
 
-export function registerCommittee(pi: ExtensionAPI, getPhase: (sessionId: string) => CommitteePhase) {
+export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (sessionId: string) => CommitteePhase) {
   const available: readonly ExpertId[] = researchExperts;
   const sessions = new Map<string, MemberState[]>();
   const team = (key: string) => {
@@ -592,7 +582,11 @@ export function registerCommittee(pi: ExtensionAPI, getPhase: (sessionId: string
       const tasks = params.tasks;
       if (tasks.some((t) => !available.includes(t.expert))) throw Error("无权召集该角色");
       const members = team(ctx.sessionManager.getSessionId());
-      const root = projectDir(ctx.cwd);
+      for (const member of members) {
+        if (member.status !== "running" && tasks.some((task) => task.expert === member.id)) {
+          Object.assign(member, { status: "idle", lastMs: undefined, toolCount: 0, activity: "", task: "" });
+        }
+      }
       const progress = () =>
         onUpdate?.({
           content: [{ type: "text", text: boardSummary(members) }],

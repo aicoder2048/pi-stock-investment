@@ -222,6 +222,24 @@ describe("registration", () => {
     expect(welcome[0]).toBe(welcome[1]);
   });
 
+  test("a returning expert waiting for this call never replays their previous result", async () => {
+    const { registerResearch } = await import("./atw-pi");
+    let dispatch: any;
+    registerResearch({
+      registerTool(t: any) { if (t.name === "convene_committee") dispatch = t; },
+      registerCommand() {},
+      on() {},
+    } as any, dir);
+    const ctx = { cwd: dir, model: { provider: "fixture", id: "test" }, sessionManager: { getSessionId: () => "repeat" } };
+    const news = { expert: "news", request: "NVDA" };
+    await dispatch.execute("1", { tasks: [news] }, undefined, undefined, ctx);
+    const progress: string[] = [];
+    await dispatch.execute("2", { tasks: [{ expert: "technical", request: "NVDA" }, news] }, undefined,
+      (result: any) => progress.push(result.details.experts[1].status), ctx);
+    expect(progress[0]).toBe("idle");
+    expect(progress.at(-1)).toBe("done");
+  });
+
   test("every expert's recipe exists in the justfile and points at real files", () => {
     const root = join(import.meta.dir, "..");
     const justfile = readFileSync(join(root, "justfile"), "utf8");
