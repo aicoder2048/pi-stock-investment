@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, sym
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import example from "../../trading/examples/assessment.json";
+import valuation from "../../trading/examples/valuation.json";
+import { runMethod } from "./methods";
 import { toCsv } from "../market-data";
 import { ask } from "./ask";
 import { hostBrief } from "./host";
@@ -159,5 +161,45 @@ test("only reviewed checks for this case leave the ledger, and local display ove
     expect(() => hostBrief(root, draft, at)).toThrow("复盘问题已变化");
   } finally {
     ledger.db.close();
+  }
+});
+
+test("fresh NVDA research stays independent of multiple open cases, while history still requires a choice", async () => {
+  const at = Date.parse(example.snapshot.asOf);
+  const ledger = new Ledger(join(root, ".atw-review/ledger.sqlite"), () => at);
+  const input = submission({ ...example, symbol: "NVDA", question: "旧议题研究" }, root, at);
+  const question = "请研究 NVDA 是否值得投资。重点调查最近三周股价异动的原因，核实管理层事件、国会听证、机构资金流向及市场情绪，区分企业经营变化与非经营性风险，评估当前估值是否提供足够的安全边际。";
+  const local = { question, local: true };
+  const later = Date.parse("2026-07-08T00:00:00Z");
+  const { caseId } = ledger.submit(input);
+  try {
+    runMethod(ledger.db, "valuation-expectations@1", { ...valuation, caseId, symbol: "NVDA" }, "2026-07-07T00:00:00Z");
+    const single = await createContext(root, local, later);
+    expect(loadContext(root, single.contextId).brief.caseId).toBe(caseId);
+    ledger.submit({ ...input, requestId: "other" });
+  } finally {
+    ledger.db.close();
+  }
+  const services = {
+    refreshPrices: async () => {},
+    gatherFundamentals: async () => ({ source: "fixture", valuation: "公开估值" }),
+    summarize: async () => { throw Error("unexpected model call"); },
+  };
+  for (const context of [await createContext(root, local, later), await createContext(root, { question }, later, services)]) {
+    const saved = loadContext(root, context.contextId);
+    expect(saved.brief.caseId).toBeUndefined();
+    expect(context.pastChecks).toEqual([]);
+    expect(JSON.stringify(saved)).not.toMatch(/旧议题研究|历史研究|21\.07%/);
+  }
+  const automatic = await ask(root, { question, automatic: true }, later, undefined, services);
+  expect(automatic.caseId).toBeUndefined();
+  expect(JSON.stringify(automatic)).toContain("公开估值");
+  expect((await ask(root, { question }, later)).caseId).toBeUndefined();
+  const chosen = await createContext(root, { ...local, caseId }, later);
+  expect(JSON.stringify(chosen)).toContain("21.07%");
+  await expect(createContext(root, { ...local, caseId: "wrong" }, later)).rejects.toThrow("不匹配");
+  for (const q of ["复盘 NVDA 决议", "回测 NVDA 策略"]) {
+    await expect(createContext(root, { ...local, question: q }, later)).rejects.toThrow(/^[^\n]*--case[^\n]*$/);
+    await expect(ask(root, { question: q }, later)).rejects.toThrow("--case");
   }
 });
