@@ -59,6 +59,16 @@ describe("simulate: fills", () => {
     expect(t.r).toBeCloseTo(2);
   });
 
+  for (const side of [1, -1] as const) {
+    test(`opening target gap precedes a later stop touch (side ${side})`, () => {
+      const open = side === 1 ? 108 : 92;
+      const bars = withFlat([[100, 101, 99, 100], [100, 101, 99, 100], [open, 110, 90, 100]]);
+      const t = simulate(bars, [30], rules({ side })).trades[0];
+      expect(t).toMatchObject({ exit: open, reason: "跳空止盈" });
+      expect(t.r).toBeCloseTo(8 / 3);
+    });
+  }
+
   test("a bar touching both stop and target counts as a stop", () => {
     const bars = withFlat([[100, 101, 99, 100], [100, 101, 99, 100], [100, 110, 90, 100]]);
     expect(simulate(bars, [30], rules()).trades[0].reason).toBe("止损");
@@ -137,15 +147,15 @@ describe("stats and verdict", () => {
   test("fewer than 30 trades is 样本不足, whatever the result", () => {
     expect(verdict(s(29, 1), s(10, 1), 9).verdict).toBe("样本不足");
   });
-  test("non-positive average is 无优势", () => {
-    expect(verdict(s(40, -0.1), s(10, 1), 9).verdict).toBe("无优势");
+  test("non-positive average is 样本均值非正", () => {
+    expect(verdict(s(40, -0.1), s(10, 1), 9).verdict).toBe("样本均值非正");
   });
-  test("positive, recent positive and robust is 有优势", () => {
-    expect(verdict(s(40, 0.2), s(12, 0.1), 7).verdict).toBe("有优势");
+  test("positive, recent positive and robust is 样本表现为正", () => {
+    expect(verdict(s(40, 0.2), s(12, 0.1), 7).verdict).toBe("样本表现为正");
   });
-  test("positive but fragile or fading is 优势不明显", () => {
-    expect(verdict(s(40, 0.2), s(12, -0.1), 9).verdict).toBe("优势不明显");
-    expect(verdict(s(40, 0.2), s(12, 0.1), 6).verdict).toBe("优势不明显");
+  test("positive but fragile or fading is 表现不稳", () => {
+    expect(verdict(s(40, 0.2), s(12, -0.1), 9).verdict).toBe("表现不稳");
+    expect(verdict(s(40, 0.2), s(12, 0.1), 6).verdict).toBe("表现不稳");
   });
 });
 
@@ -168,5 +178,66 @@ describe("report", () => {
     const tools: any[] = [];
     btExtension({ registerTool: (t: any) => tools.push(t) } as any);
     expect(tools.map((t) => t.name)).toEqual(["bt_backtest"]);
+  });
+});
+
+test("one recent winner cannot establish a positive result", () => {
+  expect(verdict(stats(Array(40).fill({ r: 1 })), stats([{ r: 1 } as Trade]), 9).verdict).toBe("样本不足");
+});
+
+test("parameter sensitivity cannot count sparse cells as evidence", () => {
+  const b = backtest(walk(300), rules({ maxHold: 2 }));
+  expect(b.grid.some(g => g.n < 30 && g.avgR > 0)).toBe(true);
+  expect(b.gridPositive).toBe(b.grid.filter(g => g.n >= 30 && g.avgR > 0).length);
+});
+
+test("double cost uses the same trades with a second round of fees", () => {
+  const bars = walk(500);
+  const b = backtest(bars, rules({ costPct: 0.1 }));
+  expect(b.doubleCost).toEqual(expect.objectContaining({ n: b.all.n }));
+  expect(b.doubleCost.totalR).toBeCloseTo(backtest(bars, rules({ costPct: 0.2 })).all.totalR);
+  expect(b.doubleCost.totalR).toBeLessThan(b.all.totalR);
+});
+
+test("reserved window reuses indicators without carrying earlier signals or trades", () => {
+  const bars = walk(1000);
+  const r = rules();
+  const start = 500;
+  const b = backtest(bars, r, start);
+  const eligible = signalBars(bars, r).filter(i => i >= start);
+  expect(b.sim).toEqual(simulate(bars, eligible, r));
+  expect(b.sim.trades.length).toBeGreaterThan(0);
+  expect(b.start).toBe(start);
+  expect(b.grid[4].n).toBe(b.all.n);
+});
+
+describe("entry timing control", () => {
+  test("flat and always-on schedules have no timing comparison", () => {
+    expect(backtest(withFlat(Array(80).fill([100, 101, 99, 100])), rules()).timing).toBeNull();
+    const rising = mk(Array.from({length: 100}, (_, i) => [100+i, 101+i, 99+i, 101+i]));
+    expect(backtest(rising, rules()).timing).toBeNull();
+  });
+
+  test("each possible alternative entry in a small window gets the same stop, fees and horizon", () => {
+    const bars = withFlat([[100,101,99,100], [100,104,99,103], [103,104,101,102], [102,103,98,100], [100,101,97,99]]);
+    const r = rules({ maxHold: 1, costPct: 0.1 });
+    const b = backtest(bars, r, 30);
+    expect(b.sim.trades.map(t => t.signal)).toEqual([31]);
+    const results = [32,33,30].map(i => simulate(bars, [i], r).trades[0].r);
+    expect(b.timing?.controls.map(t => t.totalR)).toEqual(results);
+    expect(b.timing?.medianR).toBe([...results].sort((a,b) => a-b)[1]);
+    expect(b.timing?.betterCount).toBe(results.filter(x => b.all.totalR > x).length);
+  });
+
+  test("large windows produce 199 deterministic shifts and count open trades at the final close", () => {
+    const bars = walk(1200);
+    const r = rules();
+    const b = backtest(bars, r, 300);
+    expect(b.timing?.controls.length).toBe(199);
+    expect(b.timing).toEqual(backtest(bars, r, 300).timing);
+    expect(new Set(b.timing?.controls.map(c => c.offset)).size).toBe(199);
+    expect(b.timing?.controls.some(c => c.open)).toBe(true);
+    expect(b.equity.curve.length).toBe(900);
+    expect(b.equity.totalR).toBeCloseTo(b.all.totalR + b.equity.openR);
   });
 });

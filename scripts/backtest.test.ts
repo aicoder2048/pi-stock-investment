@@ -16,7 +16,7 @@ const bars = JSON.parse(bytes.toString("utf8")) as Bar[];
 
 type Invoke = (argv: string[], tz?: string) => { code: number | null; out: string; err: string };
 
-function withCli(run: (invoke: Invoke, dir: string) => void) {
+function withCli(run: (invoke: Invoke, dir: string) => void, recipe = "backtest") {
   const dir = mkdtempSync(join(tmpdir(), "backtest-cli-"));
   try {
     const just = Bun.which("just");
@@ -25,7 +25,7 @@ function withCli(run: (invoke: Invoke, dir: string) => void) {
     symlinkSync(process.execPath, join(dir, "bun"));
     symlinkSync("/bin/sh", join(dir, "sh"));
     run((argv, tz = "UTC") => {
-      const r = spawnSync(just, ["--no-dotenv", "backtest", ...argv], {
+      const r = spawnSync(just, ["--no-dotenv", recipe, ...argv], {
         cwd: root, env: { PATH: dir, HOME: dir, TZ: tz }, encoding: "utf8", timeout: 5_000,
       });
       if (r.error) throw r.error;
@@ -58,10 +58,45 @@ test("offline ema_cross is reproducible in two processes and reports the engine'
   });
 });
 
+test("offline menu reports only effective parameters and matches each engine strategy", () => {
+  withCli((invoke, dir) => {
+    const path = join(dir, "longer sample.json");
+    const data = bars.concat(bars.map((b) => ({ ...b, t: b.t + bars.at(-1)!.t - bars[0].t + 86400000 })));
+    writeFileSync(path, JSON.stringify(data));
+    for (const [strategy, flags, signal] of [
+      ["breakout", ["--lookback", "8"], { lookback: 8 }],
+      ["supertrend", ["--atr-len", "7", "--factor", "1.5"], { atrLen: 7, factor: 1.5 }],
+      ["macd_divergence", ["--min-shallower", "0.15"], { minShallower: 0.15 }],
+    ] as const) {
+      const result = invoke([strategy, path, "--side", "short", ...flags]);
+      if (result.code !== 0) throw new Error(result.err);
+      const rules = { ...defaultRules(strategy, -1, false), ...signal };
+      const { n, totalR, maxDrawdownR } = backtest(data, rules).all;
+      const { parameters, metrics } = JSON.parse(result.out);
+      expect(parameters).toEqual({ side: "short", ...signal, stopAtr: 1, targetR: rules.targetR, maxHold: 0, costPct: 0.05 });
+      expect(metrics).toEqual({ tradeCount: n, totalR, maxDrawdownR });
+    }
+  });
+});
+
+test("just bt --report identifies the sample and prints the detailed engine report", () => {
+  withCli((invoke) => {
+    const result = invoke(["ema_cross", sample, ...args, "--report"]);
+    if (result.code !== 0) throw new Error(result.err);
+    for (const text of [sample, createHash("sha256").update(bytes).digest("hex"), "合成", "EMA5", "最近 30%", "参数微调"]) {
+      expect(result.out).toContain(text);
+    }
+  }, "bt");
+});
+
 test("offline backtest rejects bad strategy and parameter combinations", () => {
   withCli((invoke) => {
     for (const [argv, message] of [
-      [["breakout", sample], "请指定 ema_cross"],
+      [["other", sample], "未知策略"],
+      [["breakout", sample, "--fast", "10"], "--fast"],
+      [["supertrend", sample, "--atr-len", "1.5"], "--atr-len"],
+      [["macd_divergence", sample, "--min-shallower", "2"], "--min-shallower"],
+      [["ema_cross", sample, "--cost-pct", " "], "--cost-pct 的值无效"],
       [["ema_cross", sample, "--fast", "10", "--slow", "5"], "--fast 必须小于 --slow"],
       [["ema_cross", sample, "--max-hold", "1.5"], "--max-hold 的值无效"],
       [["ema_cross", sample, "--cost-pct=-1"], "--cost-pct 的值无效"],
@@ -91,4 +126,50 @@ test("offline backtest rejects unreadable, malformed, unordered or short samples
       expect(r.err).toContain(message);
     }
   });
+});
+
+test("a reserved window starts flat and excludes the end date", () => {
+  withCli(invoke => {
+    const out = invoke(["ema_cross", sample, ...args, "--from", "2020-02-10", "--until", "2020-04-01"]);
+    if (out.code !== 0) throw new Error(out.err);
+    const result = JSON.parse(out.out);
+    expect(result.window).toEqual({ from: "2020-02-10", until: "2020-04-01", bars: 51 });
+    expect(result.metrics.tradeCount).toBeLessThan(JSON.parse(invoke(["ema_cross", sample, ...args]).out).metrics.tradeCount);
+    for (const date of ["2020-02-30", "2020-01-01", "2030-01-01"]) {
+      expect(invoke(["ema_cross", sample, ...args, "--from", date]).code).not.toBe(0);
+    }
+  });
+});
+
+test("market database CSV uses OHLC prices and never substitutes adjusted close", () => {
+  withCli((invoke, dir) => {
+    const path = join(dir, "XYZ.csv");
+    const rows = bars.map(b => [new Date(b.t).toISOString().slice(0,10), b.o, b.h, b.l, b.c, 999, b.v].join(","));
+    writeFileSync(path, ["date,open,high,low,close,adj_close,volume", ...rows].join("\n"));
+    const csv = invoke(["ema_cross", path, ...args]);
+    if (csv.code !== 0) throw new Error(csv.err);
+    expect(JSON.parse(csv.out).metrics).toEqual(JSON.parse(invoke(["ema_cross", sample, ...args]).out).metrics);
+  });
+});
+
+test("bt exposes inspectable equity and every trade without altering compact JSON", () => {
+  withCli((invoke, dir) => {
+    const path = join(dir, "sample<&>.json");
+    writeFileSync(path, bytes);
+    const run = (format: string) => invoke(["ema_cross", path, ...args, format]);
+    const audit = run("--audit");
+    if (audit.code !== 0) throw new Error(audit.err);
+    const a = JSON.parse(audit.out);
+    expect(a.trades.length).toBe(a.metrics.tradeCount);
+    expect(a.equity.curve.length).toBe(bars.length - 28);
+    expect(a.timing.controls.length).toBe(70);
+    expect(a.trades[0].entryTime).toBe(bars[a.trades[0].entryIdx].t);
+    const html = run("--html");
+    expect(html.code).toBe(0);
+    expect(html.out).toContain("sample&lt;&amp;&gt;.json");
+    expect(html.out).not.toContain("sample<&>.json");
+    expect(html.out).toContain("<svg");
+    expect(html.out).toContain(a.sample.sha256);
+    expect(invoke(["ema_cross", path, ...args, "--html", "--report"]).code).not.toBe(0);
+  }, "bt");
 });

@@ -19,6 +19,8 @@
  *
  * Load with: pi -e ./extensions/bt.ts
  */
+import { markEquity } from "./bt-equity";
+import { createHash } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { atr, type Bar, ema, findDivergences, fmt, histTroughs, loadSeries, macd, supertrend } from "./ta";
@@ -76,6 +78,36 @@ export function defaultRules(strategy: Strategy, side: 1 | -1, crypto: boolean):
   };
 }
 
+export const signalOptions: Record<Strategy, string[]> = {
+  ema_cross: ["fast", "slow"],
+  supertrend: ["atrLen", "factor"],
+  breakout: ["lookback"],
+  macd_divergence: ["minShallower"],
+};
+
+export const commonOptions = ["stopAtr", "targetR", "maxHold", "costPct"];
+
+export function resolveRules(strategy: string, side: string, crypto: boolean, options: Record<string, number | undefined>): Rules {
+  if (typeof strategy !== "string" || !Object.hasOwn(STRATEGIES, strategy)) throw new Error("未知策略：" + strategy);
+  if (side !== "long" && side !== "short") throw new Error("--side 只能是 long 或 short");
+  const rules = defaultRules(strategy as Strategy, side === "long" ? 1 : -1, crypto);
+  const allowed = [...signalOptions[rules.strategy], ...commonOptions];
+  for (const [key, value] of Object.entries(options)) {
+    if (value === undefined) continue;
+    const flag = "--" + key.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
+    if (!allowed.includes(key)) throw new Error(strategy + " 不支持 " + flag);
+    const valid = key === "maxHold" ? Number.isSafeInteger(value) && value >= 0
+      : ["fast", "slow", "lookback", "atrLen"].includes(key) ? Number.isSafeInteger(value) && value >= 2
+      : key === "minShallower" ? value >= 0 && value < 1
+      : key === "costPct" ? value >= 0 && value < 100
+      : value > 0;
+    if (!Number.isFinite(value) || !valid) throw new Error(flag + " 的值无效");
+    Object.assign(rules, { [key]: value });
+  }
+  if (rules.fast >= rules.slow) throw new Error("--fast 必须小于 --slow");
+  return rules;
+}
+
 /** The rules in plain Chinese, as printed at the top of the report. */
 export function describeRules(r: Rules): string {
   const long = r.side === 1;
@@ -94,7 +126,7 @@ export function describeRules(r: Rules): string {
     `- 时间止损：${r.maxHold > 0 ? `持有 ${r.maxHold} 根K线仍未出场，按收盘价离场` : "无"}`,
     `- 成交：跳空越过止损/止盈按开盘价成交；同一根K线同时碰到止损和止盈，按止损算`,
     `- 费用：买卖各 ${r.costPct}%`,
-    `- 仓位：每笔风险固定为账户 1%（不复利），所以 1R = 账户 1%；同一时间只持有一笔`,
+    `- 仓位：每笔计划风险为初始账户 1%（不复利），所以 1R = 初始账户 1%；同一时间只持有一笔`,
   ].join("\n");
 }
 
@@ -168,7 +200,10 @@ export interface SimResult {
 }
 
 export function simulate(bars: Bar[], signals: number[], r: Rules): SimResult {
-  const a = atr(bars, 14);
+  return replay(bars, signals, r, atr(bars, 14));
+}
+
+function replay(bars: Bar[], signals: number[], r: Rules, a: number[]): SimResult {
   const s = r.side;
   const cost = r.costPct / 100;
   const trades: Trade[] = [];
@@ -201,8 +236,8 @@ export function simulate(bars: Bar[], signals: number[], r: Rules): SimResult {
       const lowSide = s === 1 ? b.l : b.h; // the side that hits the stop
       const highSide = s === 1 ? b.h : b.l; // the side that hits the target
       if (k > j && s * (b.o - stop) <= 0) [exit, reason] = [b.o, "跳空止损"];
-      else if (s * (lowSide - stop) <= 0) [exit, reason] = [stop, "止损"];
       else if (k > j && s * (b.o - target) >= 0) [exit, reason] = [b.o, "跳空止盈"];
+      else if (s * (lowSide - stop) <= 0) [exit, reason] = [stop, "止损"];
       else if (s * (highSide - target) >= 0) [exit, reason] = [target, "止盈"];
       else if (r.maxHold > 0 && k - j + 1 >= r.maxHold) [exit, reason] = [b.c, "时间止损"];
       if (reason) break;
@@ -263,23 +298,15 @@ export function stats(trades: Trade[]): Stats {
 
 export const MIN_TRADES = 30;
 
-export type Verdict = "样本不足" | "无优势" | "优势不明显" | "有优势";
+const MIN_RECENT = 10;
+export type Verdict = "样本不足" | "样本均值非正" | "表现不稳" | "样本表现为正";
 
-/**
- * Mechanical verdict:
- *   样本不足   fewer than 30 closed trades — neither supports nor rejects the plan
- *   无优势     average R ≤ 0 after costs
- *   有优势     average R > 0, the recent 30% also > 0, and ≥ 7 of the 9 grid cells > 0
- *   优势不明显 everything else
- */
 export function verdict(all: Stats, recent: Stats, gridPositive: number): { verdict: Verdict; reason: string } {
-  if (all.n < MIN_TRADES) return { verdict: "样本不足", reason: `只有 ${all.n} 笔交易（少于 ${MIN_TRADES} 笔，目前平均每笔 ${fmtR(all.avgR)}），结果可能只是运气：既不支持也不否定这个方案` };
-  if (!(all.avgR > 0)) return { verdict: "无优势", reason: `扣费后平均每笔 ${fmtR(all.avgR)}，长期做下去不赚钱` };
-  const fails: string[] = [];
-  if (!(recent.avgR > 0)) fails.push(`最近 30% 区间平均每笔 ${fmtR(recent.avgR)}（${recent.n} 笔），近期没有延续`);
-  if (gridPositive < 7) fails.push(`止损/止盈微调的 9 组里只有 ${gridPositive} 组为正，结果依赖具体参数`);
-  if (fails.length) return { verdict: "优势不明显", reason: `全部区间平均每笔 ${fmtR(all.avgR)}，但${fails.join("；")}` };
-  return { verdict: "有优势", reason: `扣费后平均每笔 ${fmtR(all.avgR)}，最近 30% 也为正（${fmtR(recent.avgR)}），参数微调 9 组中 ${gridPositive} 组为正` };
+  if (all.n < MIN_TRADES || recent.n < MIN_RECENT)
+    return { verdict: "样本不足", reason: `全部平仓 ${all.n} 笔，近期 ${recent.n} 笔。筛查下限分别为 ${MIN_TRADES} 和 ${MIN_RECENT} 笔` };
+  if (all.avgR <= 0) return { verdict: "样本均值非正", reason: `本样本扣费后平均每笔 ${fmtR(all.avgR)}` };
+  const reason = `扣费后平均每笔 ${fmtR(all.avgR)}，最近 30% 为 ${fmtR(recent.avgR)}，9 组中 ${gridPositive} 组满 ${MIN_TRADES} 笔且均值为正（要求至少 7 组）`;
+  return { verdict: recent.avgR > 0 && gridPositive >= 7 ? "样本表现为正" : "表现不稳", reason };
 }
 
 export function fmtR(x: number): string {
@@ -290,10 +317,49 @@ export function fmtR(x: number): string {
 // Full backtest
 // ============================================================================
 
+// Rotate raw signals, before filtering for open positions. The last bar cannot place an entry.
+function timingControl(bars: Bar[], signals: number[], rules: Rules, start: number, volatility: number[], actualR: number) {
+  const width = bars.length - start - 1;
+  const eligible = signals.filter(i => i < bars.length - 1);
+  if (!eligible.length || eligible.length === width) return null;
+  const count = Math.min(width - 1, 199);
+  const controls = [];
+  for (let k = 1; k <= count; k++) {
+    const offset = Math.round(k * width / (count + 1));
+    const shifted = eligible.map(i => start + (i - start + offset) % width).sort((a, b) => a - b);
+    if (shifted.every((i, j) => i === eligible[j])) continue;
+    const sim = replay(bars, shifted, rules, volatility);
+    const { totalR, heldBars } = markEquity(bars, sim, rules, start);
+    controls.push({ offset, totalR, heldBars, closed: sim.trades.length, open: !!sim.open });
+  }
+  if (!controls.length) return null;
+  const median = (xs: number[]) => {
+    xs.sort((a, b) => a - b);
+    return (xs[Math.floor((xs.length - 1) / 2)] + xs[Math.floor(xs.length / 2)]) / 2;
+  };
+  const medianR = median(controls.map(c => c.totalR));
+  return {
+    controls, medianR, differenceR: actualR - medianR,
+    betterCount: controls.filter(c => actualR > c.totalR).length,
+    medianHeldBars: median(controls.map(c => c.heldBars)),
+    medianClosed: median(controls.map(c => c.closed)),
+  };
+}
+
+export function timingSummary(b: Backtest) {
+  const t = b.timing;
+  if (!t) return "没有可区分的进场时点对照，无法评价择时。";
+  return `实际期末 ${fmtR(b.equity.totalR)}，移位对照中位数 ${fmtR(t.medianR)}，差额 ${fmtR(t.differenceR)}。实际高于 ${t.betterCount} / ${t.controls.length} 组对照。平仓笔数 ${b.all.n} 对 ${t.medianClosed}，持仓根数 ${b.equity.heldBars} 对 ${t.medianHeldBars}（对照取中位数）。`;
+}
+
 export interface Backtest {
   rules: Rules;
   sim: SimResult;
   all: Stats;
+  signals: number[];
+  equity: ReturnType<typeof markEquity>;
+  timing: ReturnType<typeof timingControl>;
+  doubleCost: Stats;
   early: Stats;
   recent: Stats;
   /** Index of the first bar of the recent 30%. */
@@ -306,10 +372,14 @@ export interface Backtest {
   verdict: { verdict: Verdict; reason: string };
 }
 
-export function backtest(bars: Bar[], rules: Rules): Backtest {
-  const sigs = signalBars(bars, rules);
-  const sim = simulate(bars, sigs, rules);
-  const start = Math.min(warmup(rules), bars.length - 1);
+export function backtest(bars: Bar[], rules: Rules, start = warmup(rules)): Backtest {
+  if (!Number.isSafeInteger(start) || start < warmup(rules) || start >= bars.length)
+    throw new Error("起点必须在预热期后且在样本内");
+  const sigs = signalBars(bars, rules).filter(i => i >= start);
+  const volatility = atr(bars, 14);
+  const sim = replay(bars, sigs, rules, volatility);
+  const equity = markEquity(bars, sim, rules, start);
+  const timing = sim.trades.length || sim.open ? timingControl(bars, sigs, rules, start, volatility, equity.totalR) : null;
   const split = start + Math.floor(0.7 * (bars.length - start));
   const all = stats(sim.trades);
   const early = stats(sim.trades.filter((t) => t.entryIdx < split));
@@ -319,10 +389,10 @@ export function backtest(bars: Bar[], rules: Rules): Backtest {
   for (const sm of [0.75, 1, 1.25])
     for (const tm of [0.75, 1, 1.25]) {
       const rr = { ...rules, stopAtr: rules.stopAtr * sm, targetR: rules.targetR * tm };
-      const st = stats(simulate(bars, sigs, rr).trades);
+      const st = stats(replay(bars, sigs, rr, volatility).trades);
       grid.push({ stopAtr: rr.stopAtr, targetR: rr.targetR, n: st.n, avgR: st.avgR });
     }
-  const gridPositive = grid.filter((g) => g.avgR > 0).length;
+  const gridPositive = grid.filter((g) => g.n >= MIN_TRADES && g.avgR > 0).length;
 
   const byYear = new Map<string, Trade[]>();
   for (const t of sim.trades) {
@@ -334,7 +404,7 @@ export function backtest(bars: Bar[], rules: Rules): Backtest {
     return { year, n: st.n, winRate: st.winRate, totalR: st.totalR };
   });
 
-  let peak = -Infinity;
+  let peak = bars[start].o;
   let mdd = 0;
   for (let i = start; i < bars.length; i++) {
     peak = Math.max(peak, bars[i].c);
@@ -342,7 +412,10 @@ export function backtest(bars: Bar[], rules: Rules): Backtest {
   }
   const buyHold = { returnPct: 100 * (bars[bars.length - 1].c / bars[start].o - 1), maxDrawdownPct: 100 * mdd };
 
-  return { rules, sim, all, early, recent, split, start, grid, gridPositive, years, buyHold, verdict: verdict(all, recent, gridPositive) };
+  const doubleCost = stats(sim.trades.map(t => ({
+    ...t, r: t.r - rules.costPct / 100 * (t.entry + t.exit) / Math.abs(t.entry - t.stop),
+  })));
+  return { rules, signals: sigs, sim, equity, timing, all, doubleCost, early, recent, split, start, grid, gridPositive, years, buyHold, verdict: verdict(all, recent, gridPositive) };
 }
 
 // ============================================================================
@@ -361,15 +434,21 @@ export function formatBacktest(b: Backtest, bars: Bar[], meta: { symbol: string;
   const { rules: r, sim } = b;
   const out: string[] = [];
   out.push(`## 回测：${meta.symbol} ${meta.interval} · ${STRATEGIES[r.strategy].split("：")[0]} · ${r.side === 1 ? "做多" : "做空"}`);
-  out.push(`数据：${meta.source}，${bars.length} 根已收盘K线，${day(bars[0].t)} → ${day(bars[bars.length - 1].t)}；前 ${b.start} 根用于指标预热，从 ${day(bars[b.start].t)} 开始交易`);
+  out.push(`数据：${meta.source}，${bars.length} 根已收盘K线，${day(bars[0].t)} → ${day(bars[bars.length - 1].t)}；前 ${b.start} 根用于指标预热，从 ${day(bars[b.start].t)} 开始接收信号`);
   out.push(`\n**规则（固定，没有做参数优化）**\n${describeRules(r)}`);
 
-  out.push(`\n**结果**（较早 = 前 70% 区间，最近 = 后 30% 区间，从 ${day(bars[b.split].t)} 起；两段用同一套参数，只是按时间分开看）`);
-  out.push("| 区间 | 交易笔数 | 胜率 | 平均每笔 | 累计（≈ 账户%） | 盈亏比 | 最大回撤 | 最长连亏 |\n|---|---|---|---|---|---|---|---|");
+  out.push(`\n**结果**（较早 = 前 70% 区间，最近 = 后 30% 区间，从 ${day(bars[b.split].t)} 起；按入场时间归组，跨界交易归较早段。仅作描述，未经独立样本外验证）`);
+  out.push("| 区间 | 交易笔数 | 胜率 | 平均每笔 | 累计（≈ 初始账户%） | 盈利因子 | 平仓最大回撤 | 最长连亏 |\n|---|---|---|---|---|---|---|---|");
   out.push(statsRow("全部", b.all));
   out.push(statsRow("较早 70%", b.early));
   out.push(statsRow("最近 30%", b.recent));
-  out.push(`同期买入持有：${b.buyHold.returnPct >= 0 ? "+" : ""}${b.buyHold.returnPct.toFixed(1)}%，最大回撤 −${b.buyHold.maxDrawdownPct.toFixed(1)}%（买入持有一直满仓，策略大部分时间空仓，两者只能粗略对比）`);
+  out.push(statsRow("全部，双倍费用", b.doubleCost));
+  out.push("\n双倍费用只改变交易成本。回撤按平仓累计 R 计算，不含浮亏。未建模滑点、借券、资金限制或分红。");
+  out.push(`\n**逐根收盘估值**（含预计平仓费）\n期末 ${fmtR(b.equity.totalR)}，其中未平仓 ${fmtR(b.equity.openR)}，最大回撤 ${b.equity.maxDrawdownR.toFixed(2)}R。最高入场名义金额占初始资金 ${b.equity.maxNotionalPct.toFixed(1)}%。不含盘中浮亏峰值。`);
+  if (b.equity.maxNotionalPct > 100) out.push("⚠ 按固定风险计算的入场金额超过初始资金，需另检验资金可行性。");
+  out.push("\n**进场时点对照**\n" + timingSummary(b));
+  if (b.timing) out.push("在测试区间内循环平移信号，重算相同的退出规则和费用。持仓时间可能不同。各组共享数据，排名不代表显著性。");
+  out.push(`同期买入持有（未扣费）：${b.buyHold.returnPct >= 0 ? "+" : ""}${b.buyHold.returnPct.toFixed(1)}%，最大回撤 −${b.buyHold.maxDrawdownPct.toFixed(1)}%（买入持有一直满仓，策略敞口不同，两者只能粗略对比）`);
   const extra: string[] = [];
   if (sim.skipped) extra.push(`${sim.skipped} 个信号因为下一根开盘已越过止损而跳过`);
   if (sim.open) extra.push(`最后一笔还在持仓中（${day(bars[sim.open.entryIdx].t)} 以 ${fmt(sim.open.entry)} 进场，止损 ${fmt(sim.open.stop)}，止盈 ${fmt(sim.open.target)}），不计入统计`);
@@ -387,7 +466,7 @@ export function formatBacktest(b: Backtest, bars: Bar[], meta: { symbol: string;
     });
     out.push(`| ${+st.toFixed(2)} ATR | ${cells.join(" | ")} |`);
   }
-  out.push(`9 组中 ${b.gridPositive} 组为正`);
+  out.push(`9 组中 ${b.gridPositive} 组满 ${MIN_TRADES} 笔且均值为正`);
 
   if (b.years.length) {
     out.push(`\n**按年**`);
@@ -404,7 +483,9 @@ export function formatBacktest(b: Backtest, bars: Bar[], meta: { symbol: string;
   } else out.push("\n加载区间内没有完成的交易。");
 
   out.push(`\n**机械判定：${b.verdict.verdict}** —— ${b.verdict.reason}`);
-  out.push(`给风控参考：最长连亏 ${b.all.maxLosingStreak} 笔，最大回撤 ${b.all.maxDrawdownR.toFixed(1)}R（按每笔风险 1% 约 −${b.all.maxDrawdownR.toFixed(1)}% 账户）`);
+  out.push("判定只描述这组规则的历史样本。参数网格共享数据，不能证明信号有独立优势或验证整份决议。");
+  if (b.timing && b.timing.differenceR <= 0) out.push("实际表现未超过移位中位数，样本未显示择时改善。");
+  if (b.all.avgR > 0 && b.doubleCost.avgR <= 0) out.push("双倍费用后均值非正，结果对成本敏感。");
   return out.join("\n");
 }
 
@@ -415,6 +496,27 @@ export function formatBacktest(b: Backtest, bars: Bar[], meta: { symbol: string;
 const CRYPTO = /^[A-Z0-9]{2,}(USDT|USDC|FDUSD|BUSD|BTC|ETH|BNB)$/;
 const DEFAULT_BARS: Record<string, number> = { "4h": 3000, "1d": 2000, "1w": 600 };
 
+export function toolPlan(p: {
+  symbol: string; strategy: string; side?: string; interval?: "4h" | "1d" | "1w"; bars?: number;
+  fast?: number; slow?: number; lookback?: number; factor?: number; atr_len?: number;
+  min_shallower?: number; stop_atr?: number; target_r?: number; max_hold?: number; cost_pct?: number;
+}) {
+  const symbol = p.symbol.trim().toUpperCase();
+  const interval = p.interval ?? "1d";
+  const bars = p.bars ?? DEFAULT_BARS[interval];
+  if (!symbol || !Object.hasOwn(DEFAULT_BARS, interval)) throw new Error("品种或周期无效");
+  if (!Number.isSafeInteger(bars) || bars < 50 || bars > 5000) throw new Error("bars 必须是 50 到 5000 的整数");
+  const side = p.side ?? "long";
+  const rules = resolveRules(p.strategy, side, CRYPTO.test(symbol), {
+    fast: p.fast, slow: p.slow, lookback: p.lookback, factor: p.factor, atrLen: p.atr_len,
+    minShallower: p.min_shallower, stopAtr: p.stop_atr, targetR: p.target_r, maxHold: p.max_hold, costPct: p.cost_pct,
+  });
+  const keys = [...signalOptions[rules.strategy], ...commonOptions];
+  const params = Object.fromEntries(keys.map(k => [k.replace(/[A-Z]/g, c => "_" + c.toLowerCase()), rules[k as keyof Rules]]));
+  const plan = { symbol, interval, bars, strategy: rules.strategy, side, ...params };
+  return { symbol, interval, bars, rules, plan };
+}
+
 export default function btExtension(pi: ExtensionAPI) {
   const menu = (Object.keys(STRATEGIES) as Strategy[]).map((k) => `${k}=${STRATEGIES[k]}`).join("；");
   pi.registerTool({
@@ -423,7 +525,7 @@ export default function btExtension(pi: ExtensionAPI) {
     description:
       "回测一个固定规则的交易信号：信号K线收盘后、下一根开盘进场；止损=信号K线最低价−k×ATR(14)（空单为最高价+k×ATR）；止盈=R 倍数；扣费；每笔风险 1%。" +
       `策略菜单（只能选这 4 个）：${menu}。` +
-      "输出全部/较早 70%/最近 30% 的胜率、平均每笔 R、最大回撤、最长连亏，止损×止盈的 9 组微调，按年结果，最近 10 笔交易明细和机械判定。不做参数优化。",
+      "输出全部/较早 70%/最近 30% 的胜率、平均每笔 R、最大回撤、最长连亏、收盘估值回撤、进场时点移位对照，止损×止盈的 9 组微调，按年结果，最近 10 笔交易明细和机械判定。不做参数优化。",
     promptGuidelines: [
       "bt_backtest is the only source of backtest numbers: quote its output, never estimate win rates or R yourself.",
       "Use the parameters of the plan you were given; do not rerun bt_backtest with different parameters to find a better result.",
@@ -439,35 +541,23 @@ export default function btExtension(pi: ExtensionAPI) {
       max_hold: Type.Optional(Type.Number({ description: "时间止损：最多持有几根K线，默认不限" })),
       fast: Type.Optional(Type.Number({ description: "ema_cross 快线，默认 20" })),
       slow: Type.Optional(Type.Number({ description: "ema_cross 慢线，默认 50" })),
+      atr_len: Type.Optional(Type.Integer({ description: "supertrend ATR 周期，默认 10" })),
+      min_shallower: Type.Optional(Type.Number({ description: "macd_divergence 波谷变浅比例，默认 0.2" })),
       factor: Type.Optional(Type.Number({ description: "supertrend ATR 倍数，默认 3（ATR 周期 10）" })),
       lookback: Type.Optional(Type.Number({ description: "breakout 回看根数，默认 20" })),
       cost_pct: Type.Optional(Type.Number({ description: "每边费用 %，默认股票 0.05、加密货币 0.1" })),
     }),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     async execute(_id, params, signal, _onUpdate, ctx) {
-      const p = params as Record<string, any>;
-      const symbol = String(p.symbol).toUpperCase();
-      if (!(p.strategy in STRATEGIES)) throw new Error(`strategy 只能是 ${Object.keys(STRATEGIES).join(" / ")}`);
-      const interval = p.interval ?? "1d";
-      const rules = defaultRules(p.strategy, p.side === "short" ? -1 : 1, CRYPTO.test(symbol));
-      const set = (k: keyof Rules, v: unknown, min = 0) => {
-        if (v === undefined) return;
-        if (typeof v !== "number" || !(v > min)) throw new Error(`${String(k)} 必须是大于 ${min} 的数`);
-        (rules as any)[k] = v;
-      };
-      set("stopAtr", p.stop_atr);
-      set("targetR", p.target_r);
-      set("maxHold", p.max_hold);
-      set("fast", p.fast, 1);
-      set("slow", p.slow, 1);
-      set("factor", p.factor);
-      set("lookback", p.lookback, 1);
-      if (p.cost_pct !== undefined) set("costPct", p.cost_pct, -1e-9);
-      if (rules.strategy === "ema_cross" && rules.fast >= rules.slow) throw new Error("fast 必须小于 slow");
-      const s = await loadSeries({ symbol, interval, limit: Math.min(5000, p.bars ?? DEFAULT_BARS[interval] ?? 2000) }, ctx.cwd, signal);
+      const { symbol, interval, bars: limit, rules, plan } = toolPlan(params);
+      const s = await loadSeries({ symbol, interval, limit }, ctx.cwd, signal);
+      if (params.bars !== undefined && s.bars.length !== limit)
+        throw new Error(`要求 ${limit} 根K线，实际取得 ${s.bars.length} 根，不能按指定样本验证`);
       if (s.bars.length < warmup(rules) + 50) throw new Error(`${symbol} ${interval} 只有 ${s.bars.length} 根K线，不够回测`);
       const b = backtest(s.bars, rules);
-      return { content: [{ type: "text", text: formatBacktest(b, s.bars, { symbol: s.symbol, interval: s.interval, source: s.source }) }], details: {} };
+      const sha256 = createHash("sha256").update(JSON.stringify(s.bars)).digest("hex");
+      const text = formatBacktest(b, s.bars, { symbol: s.symbol, interval: s.interval, source: `${s.source}（K线 SHA-256 ${sha256}）` });
+      return { content: [{ type: "text", text }], details: { plan: { ...plan, bars: s.bars.length }, sha256 } };
     },
   });
 }

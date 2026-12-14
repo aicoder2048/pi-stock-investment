@@ -153,6 +153,7 @@ strategy-validation *args:
     @just pi-run "$@" -e extensions/bt.ts --append-system-prompt prompt-engineering/strategy-validator.md
 
 alias pi-bt := strategy-validation
+alias bt := backtest
 
 [group('3 专家')]
 [doc('离线规则回测：just --no-dotenv backtest ema_cross fixtures/ema-cross.json --fast 5 --slow 10')]
