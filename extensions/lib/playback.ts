@@ -10,7 +10,8 @@ export type VoiceEngine = "local" | "edge";
 
 export function initialMode(): VoiceMode {
   const mode = process.env.COMMITTEE_VOICE;
-  if (mode === undefined || mode === "on" || mode === "decision") return "decision";
+  if (mode === undefined) return "brief";
+  if (mode === "on" || mode === "decision") return "decision";
   if (mode === "brief" || mode === "full" || mode === "changes" || mode === "all") return mode;
   return "off";
 }

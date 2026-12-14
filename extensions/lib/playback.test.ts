@@ -42,8 +42,10 @@ afterEach(() => {
   saved.clear();
 });
 
-test("mode defaults to decision, accepts on and fails closed on typos", () => {
-  expect(initialMode()).toBe("decision");
+test("mode defaults to brief for research and decisions, accepts on and fails closed on typos", () => {
+  expect(initialMode()).toBe("brief");
+  expect(selectSpeech({ kind: "research", brief: "判断", full: "全文" }, initialMode())).toBe("判断");
+  expect(selectSpeech(decision, initialMode())).toBe("摘要");
   process.env.COMMITTEE_VOICE = "on";
   expect(initialMode()).toBe("decision");
   for (const mode of ["brief", "full", "all", "decision", "changes", "off"] as const) {
@@ -97,8 +99,8 @@ describe.skipIf(process.platform !== "darwin")("macOS voice commands", () => {
     await announceVoice(decision);
     const lines = readFileSync(log, "utf8").split("\n");
     expect(lines[0]).toMatch(/^say -v Tingting -f /);
-    expect(lines[0]).not.toContain(decision.full);
-    expect(lines.slice(1)).toEqual([decision.full]);
+    expect(lines[0]).not.toContain(decision.brief);
+    expect(lines.slice(1)).toEqual([decision.brief]);
     expect(readdirSync(scratch)).toEqual([]);
   });
 

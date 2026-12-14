@@ -24,26 +24,34 @@ export function cleanSpeech(text: string): string {
 
 type Line = [label: string, text?: string | null];
 
-function paragraph(opening: string, fields: Line[], limit: number): string {
-  const lines = fields.map(([label, text]) => ({ label, text: cleanSpeech(text ?? "") })).filter((line) => line.text);
-  let space = limit - opening.length;
-  const shortestFirst = [...lines].sort((a, b) => a.text.length - b.text.length);
-  for (const [i, line] of shortestFirst.entries()) {
-    const room = Math.floor(space / (lines.length - i)) - line.label.length - 1;
-    if (room < 1) {
-      line.text = "";
-      continue;
+function paragraph(opening: string, fields: Line[], limit: number, cue = "详情请查看评估记录。"): string {
+  const lines = fields.flatMap(([label, text]) => {
+    const body = cleanSpeech(text ?? "").replace(/。{2,}/g, "。");
+    if (!body) return [];
+    return [label + body + (/[。！？.!?…]$/.test(body) ? "" : "。")];
+  });
+  const complete = opening + lines.join("");
+  if (complete.length <= limit) return complete;
+
+  const parts = lines.map((line) => line.split(/(?<=[。！？!?])\s*|(?<=\.)\s+/u));
+  const selected = lines.map(() => "");
+  let remaining = limit - opening.length - cue.length;
+  for (let i = 0; remaining > 0; i++) {
+    let added = false;
+    for (const [index, line] of parts.entries()) {
+      const sentence = line[i];
+      if (!sentence) continue;
+      if (sentence.length > remaining) {
+        line.length = i;
+        continue;
+      }
+      selected[index] += sentence;
+      remaining -= sentence.length;
+      added = true;
     }
-    if (line.text.length > room) {
-      const start = line.text.slice(0, room);
-      const end = start.search(/[。！？][^。！？]*$/);
-      const clause = start.search(/[，；][^，；]*$/);
-      line.text = end >= 0 ? start.slice(0, end + 1) : (clause > 0 ? start.slice(0, clause) : start.replace(/[\d.]+$/, "")) + "…";
-    }
-    line.text = line.label + line.text + (/[。！？.!?…]$/.test(line.text) ? "" : "。");
-    space -= line.text.length;
+    if (!added) break;
   }
-  return opening + lines.map((line) => line.text).join("");
+  return opening + selected.join("") + cue;
 }
 
 export function researchSpeech(brief: Brief): VoiceItem {
@@ -60,9 +68,9 @@ export function researchSpeech(brief: Brief): VoiceItem {
       [pm ? "投资经理判断，" : "", pm?.answer.text ?? brief.summary],
       ["证据冲突，", conflicts.slice(0, full ? 3 : 1).join("。")],
       ["证据缺口，", gaps.slice(0, full ? 3 : 1).join("。")],
+      ["主要风险，", pm?.challenge.text],
       ["主要依据，", pm?.reason.text],
       ["股价方面，", driver],
-      ["主要风险，", pm?.challenge.text],
       ["下一步，", pm?.next.text],
     ];
     if (full) {
@@ -82,7 +90,9 @@ export function researchSpeech(brief: Brief): VoiceItem {
       seen.add(key);
       return true;
     });
-    return paragraph(opening, distinct, full ? 800 : 155);
+    const caution = conflicts.length ? "证据冲突" : gaps.length ? "证据缺口" : "风险";
+    const cue = pm ? caution + "和下一步详见简报。" : "详情请查看简报。";
+    return paragraph(opening, distinct, full ? 800 : 155, cue);
   }
   return { kind: "research", brief: render(false), full: render(true) };
 }
@@ -126,11 +136,14 @@ export function reviewSpeech(symbol: string, run: BoardRun, previous?: BoardRun)
   const prior = decision(previous);
   if (!action) {
     const headline = `${symbol}研究简报，本次未形成新决议。`;
+    const summary = run.missing
+      ?.replace(/^[ \t]*#{1,6}[ \t]+[^：:\n]+$/gm, "")
+      .replace(/^[ \t*]*(?:研究截止|数据截止|报告日期|最新收盘)[：:].*$/gm, "");
     return {
       kind: "research",
       changed: false,
-      brief: paragraph(headline, [["", run.missing]], 155),
-      full: paragraph(headline, [["", run.missing]], 800),
+      brief: paragraph(headline, [["", summary]], 155),
+      full: paragraph(headline, [["", summary]], 800),
     };
   }
   let comparison = "";

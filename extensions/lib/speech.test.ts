@@ -230,3 +230,46 @@ test("a change to a rejected or deferred draft alone is silent", () => {
     expect(item.full).not.toMatch(/进场价|止损价|持有期/);
   }
 });
+
+test("a long research brief leads with a complete qualified conclusion and risks", () => {
+  const answer = "按上周五收盘价127.53美元，仍有长期吸引力，但现价能否补偿盈利质量风险尚无定论。";
+  const risk = "利润率下降，现金回收情况有待核实。";
+  const more = "还有其他未核查的数据。".repeat(40);
+  const item = researchSpeech({
+    ...brief,
+    synthesis: {
+      answer: point(answer + more),
+      challenge: point(risk + more),
+      next: point("需要交叉核实。" + more),
+      reason: point("公告后的价格反应尚无定论。" + more),
+      trace: { driver: point("同业走势不足以解释跌幅。" + more), hypotheses: [], weights: [] },
+    },
+    manager: { status: "limited", headline: "有条件", gaps: ["缺当季现金流。" + more], conflicts: [], tasks: [], checks: [] },
+  });
+  for (const spoken of [item.brief, item.full]) {
+    expect(spoken).toContain(answer);
+    expect(spoken).toContain(risk);
+    expect(spoken).toContain("缺当季现金流");
+    expect(spoken).not.toContain("…");
+  }
+  expect(item.brief).toEndWith("详见简报。");
+  expect(item.brief.length).toBeLessThanOrEqual(155);
+});
+
+test("a review without holdings reads the PM's conclusion, skipping the report title and metadata", () => {
+  const conclusion = "值得继续跟踪，但证据不足以判断有安全边际。";
+  const missing = [
+    "未确认持仓，保留一般研究。",
+    "# XYZ 投资研究综合判断",
+    "**研究截止：2026-12-14 05:21 UTC｜最新收盘：127.53 美元（12/11）**",
+    "**结论：" + conclusion + "**",
+    "需核对现金流。".repeat(80),
+  ].join("\n\n");
+  const item = reviewSpeech("XYZ", { ...approved, decisionId: null, action: null, quantity: null, missing });
+  expect(item.kind).toBe("research");
+  for (const spoken of [item.brief, item.full]) {
+    expect(spoken).toContain("未确认持仓");
+    expect(spoken).toContain(conclusion);
+    expect(spoken).not.toMatch(/投委会决议|批准|研究截止|研究综合判断|UTC|\*|#/);
+  }
+});
