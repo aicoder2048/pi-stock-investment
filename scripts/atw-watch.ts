@@ -5,6 +5,7 @@ import { afterClose, closeSnapshot } from "../extensions/atw/after-close";
 import { scanEvents } from "../extensions/atw/event-watch";
 import { eventMode } from "../extensions/atw/event-policy";
 import { intraday } from "../extensions/atw/intraday";
+import type { Assess } from "../extensions/atw/contracts";
 import { Ledger } from "../extensions/atw/ledger";
 import { currentSnapshot } from "../extensions/atw/inputs";
 import { createAssess } from "../extensions/atw/assess";
@@ -26,7 +27,22 @@ function notify(message: string) {
 }
 
 async function resumeWatch(ledger: Ledger, root: string, path: string, id: string) {
-  const assess = createAssess(root);
+  const work = createAssess(root);
+  const assess: Assess = (input, step, context) =>
+    work(
+      input,
+      (key, task) =>
+        step(key, () => {
+          // The ledger has claimed this step. A stale UI must not block research.
+          try {
+            writeBoard(root);
+          } catch (error) {
+            console.warn("暂时无法更新复核进度。", String(error));
+          }
+          return task();
+        }),
+      context,
+    );
   for (let i = 0; i < 2; i++) {
     const row = ledger.db.query<{ requestKey: string; state: string }, [string]>("SELECT requestKey,state FROM runs WHERE runId=?").get(id);
     if (!row || row.state === "done") return;
@@ -42,7 +58,7 @@ async function resumeWatch(ledger: Ledger, root: string, path: string, id: strin
         run.state +
           " " +
           (run.error ?? "") +
-          (["event-watch@1","research-watch@1"].includes(run.workflow)
+          (["event-watch@1", "research-watch@1"].includes(run.workflow)
             ? " 请核对工作台中的事件与原决议，必要时发起新研究。"
             : run.workflow === "intraday@1"
               ? " 请检查盘中报价与收盘核查记录。"
@@ -56,18 +72,34 @@ async function resumeWatch(ledger: Ledger, root: string, path: string, id: strin
   throw Error("核查期间资料持续变化，请检查运行 " + id);
 }
 
+export function eventAlert(alerts: { symbol: string; detail: string }[]) {
+  const due = new Set<string>();
+  const news = new Set<string>();
+  for (const { symbol, detail } of alerts) {
+    const symbols = detail.startsWith(symbol + " · 研究假设复核到期") ? due : news;
+    symbols.add(symbol);
+  }
+  return [
+    news.size && [...news].join("，") + " 发现新的重大事件线索，尚待核实。",
+    due.size && [...due].join("，") + " 研究假设已到复核日。",
+    "详情见持续监控。",
+  ]
+    .filter(Boolean)
+    .join("");
+}
+
 export async function runWatch(root: string, session: Session | "events", apply: boolean, resume: boolean, symbol?: string) {
   const path = join(root, ".atw-review", "ledger.sqlite");
-  const result = session === "events" ? await scanEvents(root, apply, Date.now(), undefined, symbol)
-    : await (session === "intraday" ? intraday : afterClose)(root, apply);
+  const result =
+    session === "events"
+      ? await scanEvents(root, apply, Date.now(), undefined, symbol)
+      : await (session === "intraday" ? intraday : afterClose)(root, apply);
   const errors = "errors" in result ? [...result.errors] : [];
   if (apply && "alerts" in result && result.alerts.length) {
     const alerts = result.alerts.map((a) => a.detail);
     notify(alerts.join("；"));
     if (session === "events") {
-      const symbols = [...new Set(result.alerts.map((a) => a.symbol))];
-      const due = alerts.some(text => text.includes("研究假设复核到期"));
-      const text = symbols.join("，") + (due ? " 有研究假设到期，需重新核查。详情见持续监控。" : " 发现新的重大事件线索，尚待核实。详情见持续监控。");
+      const text = eventAlert(result.alerts);
       await announceVoice({ kind: "alert", brief: text, full: text });
     } else {
       const title = "盘中提醒，" + alerts.length + " 项条件触发。";

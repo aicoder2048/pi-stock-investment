@@ -119,9 +119,10 @@ async function evidence(root: string, symbol: string, local: boolean, now: numbe
 function announce(title: string, text: string) {
   if (process.platform !== "darwin") return;
   if (process.env.COMMITTEE_NOTIFY !== "off")
-    spawnSync("osascript", ["-e", `display notification ${JSON.stringify(text.slice(0, 200))} with title ${JSON.stringify(title)}`], {
-      stdio: "ignore",
-    });
+    spawnSync("osascript", [
+      "-e", 'on run argv\n display notification (item 1 of argv) with title (item 2 of argv)\nend run',
+      "--", text.slice(0, 200), title,
+    ], { stdio: "ignore" });
 }
 
 type ReviewOutput = {

@@ -4,7 +4,7 @@ import type { ResearchPlan } from "./planner";
 export type ReviewScope = "portfolio" | "research" | "invalid";
 export const scopeNote: Record<ReviewScope, string> = {
   portfolio: "已读取持仓。形成合规方案后才进入风控和反方审查，不会自动下单。",
-  research: "未找到 portfolio.json。本次仅研究，不拟案、不形成交易决议，也不建立复评。可按 portfolio.example.json 填写真实账户和持仓。",
+  research: "未找到 portfolio.json。本次仅研究，不拟案、不形成交易决议，不建立决议复评条件。研究假设仍可单独跟踪。可按 portfolio.example.json 填写真实账户和持仓。",
   invalid: "portfolio.json 无效，评估无法启动。请检查账户权益、持仓数组和风险限额。",
 };
 

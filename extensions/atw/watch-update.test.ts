@@ -127,7 +127,12 @@ test("scheduled impact requires the dated quote from a successful data result, n
 });
 
 test("headlines, indexes, fabricated quotes or prose cannot change the thesis", () => {
-  for (const evidence of ["同期背景，未确认与报道为同一事件。" + official, "仅新闻标题 · " + quote, "官方索引 · " + quote, official.replace("下调", "维持")]) {
+  for (const evidence of [
+    "同期背景，未确认与报道为同一事件。" + official,
+    "仅新闻标题 · " + quote,
+    "官方索引 · " + quote,
+    official.replace("下调", "维持"),
+  ]) {
     const detail = JSON.stringify({ events: [{ category: "听证与作证", evidence, title: quote }, { category: "出口管制" }] });
     const focus = watchFocus(detail);
     expect(focus.jobs.map((j) => j.expert)).toEqual(["news", "fundamental", "macro", "sentiment"]);
@@ -136,5 +141,39 @@ test("headlines, indexes, fabricated quotes or prose cannot change the thesis", 
       expect(result.impact).toBe("证据不足");
       expect(JSON.stringify(result)).not.toMatch(/买入|批准|下调/);
     }
+  }
+});
+
+test("a failed event check waits for concurrent experts and resumes only the failed step", async () => {
+  const ledger = new Ledger(":memory:", () => now);
+  using db = ledger.db;
+  const { runId } = ledger.submit(request);
+  const current = (s: Submission) => s.snapshot;
+  const prior = await ledger.resume(runId, async () => ({ kind: "decision", action: "defer", quantity: 0, reason: "观察" }), current);
+  const id = ledger.eventReview(prior.decisionId!, day, JSON.stringify({ events: [{ category: "听证与作证" }] }), request.snapshot)!;
+  const saved = process.env.COMMITTEE_CONCURRENCY;
+  process.env.COMMITTEE_CONCURRENCY = "2";
+  try {
+    const calls: string[] = [];
+    let delivered = false;
+    const assess = createAssess(".", async (stage) => {
+      calls.push(stage);
+      if (stage === "planner") return { report: JSON.stringify({ reason: "听证报道", jobs: [{ expert: "news", purpose: "核对来源" }] }) };
+      if (stage === "news" && calls.filter((s) => s === "news").length === 1) throw Error("暂时失败");
+      if (stage === "sentiment") {
+        await Bun.sleep(15);
+        delivered = true;
+      }
+      return { report: "证据不足" };
+    });
+    await expect(ledger.resume(id, assess, current)).rejects.toThrow("暂时失败");
+    expect(delivered).toBeTrue();
+    expect(calls).not.toContain("draft");
+    const result = await ledger.resume(id, assess, current);
+    expect(result.state).toBe("done");
+    expect(calls).toEqual(["planner", "news", "sentiment", "news", "draft"]);
+  } finally {
+    if (saved === undefined) delete process.env.COMMITTEE_CONCURRENCY;
+    else process.env.COMMITTEE_CONCURRENCY = saved;
   }
 });

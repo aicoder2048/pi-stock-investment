@@ -168,7 +168,7 @@ function runView(r: BoardRun, c: BoardCase, validation: boolean) {
       : ["stale", "failed"].includes(r.state) && !isWatch(r) && r.workflow !== "intraday@1"
         ? "refresh"
         : "";
-  return `<section class="run" id="run-${esc(r.id)}">
+  return `<section class="run" id="run-${esc(r.id)}"${isWatch(r) && r.state === "running" ? " data-refresh" : ""}>
   <div class="line"><h3>${r.workflow === "legacy@1" ? "历史记录" : r.workflow === "earnings-event@1" ? "财报事件复评" : isWatch(r) ? "持续监控" : r.baseDecisionId ? "复评" : "初评"} · ${result(r)}${r.action === "approve" ? " " + esc(r.quantity) + " 股" : ""}</h3>
   ${current && r.workflow !== "legacy@1" ? `<span class="tag">当前决议</span>` : ""}<small>${stamp(r.created)}</small></div>
   <small>${esc(r.day)} 收盘 ${esc(price(r.close))}${r.workflow === "legacy@1" ? "" : " · " + esc(r.model)}${r.baseDecisionId ? " · 基于 " + short(r.baseDecisionId) : ""}</small>
@@ -193,7 +193,7 @@ function runView(r: BoardRun, c: BoardCase, validation: boolean) {
   ${r.redTeamResponse ? `<p>${esc(r.redTeamResponse)}</p>` : ""}</div>`
       : ""
   }
-  ${!validation && command && !c.closedAt && !c.runs.some((child) => child.parentRunId === r.id) ? `<code>just atw ${command} ${esc(r.id)}${command === "refresh" ? " SNAPSHOT" : ""}</code>` : ""}
+  ${!validation && command && !c.closedAt && !c.runs.some((child) => child.parentRunId === r.id) ? `<code>just atw ${isWatch(r) ? "events " + esc(c.symbol) + " --apply --resume" : command + " " + esc(r.id)}${command === "refresh" ? " SNAPSHOT" : ""}</code>` : ""}
   ${scores.length ? `<div class="scroll"><table><caption>方向评分 · 基准 ${esc(c.benchmark)}</caption><thead><tr><th>交易日</th><th>状态</th><th>方向</th><th>基准</th><th>超额</th><th>版本</th></tr></thead><tbody>${scores.map((s) => `<tr><td>D+${esc(s.horizon)}</td><td>${label(s.state)} ${esc(s.end ?? s.reason)}</td><td>${pct(s.directional)}</td><td>${pct(s.benchmark)}</td><td>${pct(s.excess)}</td><td>${esc(s.revision || "—")}</td></tr>`).join("")}</tbody></table></div>` : ""}
   ${attributionView(scores)}
   ${responses.map((s) => `<p><b>${label(s.choice)}</b> · ${stamp(s.created)}　${esc(s.reason)}</p>`).join("")}
@@ -614,6 +614,7 @@ function eventPanel(board: Board) {
   });
   return `<section class="study" id="event-watch"><div class="line"><h3>重大事件</h3><small>${names[mode]}</small></div>
     <p class="muted">跟踪研究假设和有生效条件的决议。新闻标题是待核实线索，不能据此判定涨跌原因。</p>
+    ${!process.env.SEC_USER_AGENT ? "<small>SEC 申报源未配置，本次不含自动查询的 SEC 原文。</small>" : ""}
     ${mode === "off" ? '<p>在终端运行 <kbd>just atw events</kbd> 可联网预览一次，不保存、不调用模型。</p>' : ""}
     ${log.length ? `<details><summary>各标的最近检查 · ${checks.length} 只</summary>${log.join("")}</details>` : '<p>尚无已保存的检查记录。</p>'}
     ${rows.length ? `<h4>最近线索 · ${rows.length} 条</h4>${rows.join("")}` : ""}
@@ -828,6 +829,11 @@ const workspaceScript = `<script>{
       if(a && a.getAttribute("href")===location.hash){ev.preventDefault();navigate()}
     });
     navigate();
+    setInterval(()=>{
+      if (document.hidden || window.getSelection()?.toString()) return;
+      const run = document.getElementById(location.hash.slice(1));
+      if (run?.matches(".run[data-refresh]") && run.getClientRects().length) location.reload();
+    },30000);
     setInterval(()=>{
       const monitor=document.getElementById("monitor");
       if (monitor && !monitor.hidden && !document.hidden && !document.querySelector(".dk-pop:not([hidden])") && !window.getSelection()?.toString()) location.reload();

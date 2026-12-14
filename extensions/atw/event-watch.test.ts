@@ -7,7 +7,7 @@ import { prevTradingDay } from "../market-hours";
 import type { Submission } from "./contracts";
 import { toCsv } from "../market-data";
 import { readEventWatch, scanEvents } from "./event-watch";
-import { subscribe as register } from "./research-watch";
+import { manageWatches, subscribe as register } from "./research-watch";
 import { Ledger } from "./ledger";
 
 const day = "2026-07-06",
@@ -398,4 +398,55 @@ test("cancelled thesis checks cannot be resumed or refreshed, and expired subscr
   expect(() => ledger.refresh(id, cancelled.snapshot)).toThrow("事件");
   expect(db.query("SELECT nextCheck FROM research_watches").get()).toEqual({ nextCheck: prev });
   expect((await scan([], true, Date.parse("2026-09-01T15:00:00Z"))).checked).toEqual([]);
+});
+
+test("stopping a subscription cancels its queued work before a later reactivation", async () => {
+  const ledger = subscribe(prev);
+  using db = ledger.db;
+  history();
+  const [id] = (await scan([])).resumeRunIds;
+  manageWatches(db, root, ["stop", "XYZ"]);
+  db.exec("UPDATE research_watches SET state='active'");
+  expect(db.query("SELECT state FROM runs WHERE runId=?").get(id)).toEqual({ state: "cancelled" });
+  expect((await scan([])).resumeRunIds).toEqual([]);
+});
+
+test("an independent thesis flows from scheduled scan to PM, board and speech without a decision", async () => {
+  const { createAssess } = await import("./assess");
+  const { writeBoard } = await import("../../scripts/atw-dashboard");
+  const { readBoard } = await import("./queries");
+  const { reviewSpeech } = await import("../lib/speech");
+  const ledger = subscribe(prev);
+  using db = ledger.db;
+  history();
+  const [id] = (await scan([])).resumeRunIds;
+  const calls: string[] = [];
+  const assess = createAssess(root, async (stage, prompt) => {
+    calls.push(stage);
+    expect(prompt).toContain("需求回升");
+    if (stage === "draft")
+      return {
+        report: JSON.stringify({
+          change: "暂无新订单数据",
+          impact: "证据不足",
+          evidence: "未披露新指引",
+          counter: "毛利率下降",
+          next: "跟踪订单与毛利率 <script>oops</script>",
+        }),
+      };
+    return { report: "没有新指引" };
+  });
+  await ledger.resume(id, assess, current);
+  expect(calls).toEqual(["planner", "fundamental", "draft"]);
+  const board = readBoard(path);
+  expect(board.researchWatches?.[0].nextCheck).toBe("2026-07-10");
+  const run = board.cases[0].runs[0];
+  expect(run.update?.change).toBe("暂无新订单数据");
+  expect(reviewSpeech("XYZ", run).brief).toContain("暂无新订单数据");
+  const page = readFileSync(writeBoard(root), "utf8");
+  expect(page).toContain("研究假设已复核");
+  expect(page).toContain("对原判断的影响 · 证据不足");
+  expect(page).toContain("跟踪订单与毛利率 &lt;script&gt;");
+  expect(page).not.toContain("<script>oops");
+  expect(db.query("SELECT * FROM decisions").all()).toEqual([]);
 });

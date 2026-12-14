@@ -1,3 +1,4 @@
+import { defaultConcurrency } from "../committee";
 import { lastClosedDate } from "../market-data";
 import { priceReview } from "./roster";
 import { plan as baselinePlan, skill } from "./skills";
@@ -114,7 +115,7 @@ export function createAssess(root: string, worker?: AssessmentWorker): Assess {
       }
       return plan;
     });
-    for (const job of roster.jobs) {
+    const research = async (job: (typeof roster.jobs)[number]) => {
       const { expert } = job;
       const report = await step(expert, async () => {
         const result = await stages.researchOne(job, input, root);
@@ -122,7 +123,16 @@ export function createAssess(root: string, worker?: AssessmentWorker): Assess {
         return { ...result, quotes, result: { ...result.result, stderr: "", stdout: "" } };
       });
       if (report.task?.expert !== expert || !report.result?.ok || !report.report?.trim()) throw new Error("研究检查点无效");
-      reports.push(report);
+      return report;
+    };
+    // Wait for every in-flight checkpoint before releasing the claim on failure.
+    const width = focus ? defaultConcurrency(input.model) : 1;
+    for (let i = 0; i < roster.jobs.length; i += width) {
+      const batch = await Promise.allSettled(roster.jobs.slice(i, i + width).map(research));
+      for (const item of batch) {
+        if (item.status === "rejected") throw item.reason;
+        reports.push(item.value);
+      }
     }
     if (reuse) input.context += "\n研究经理的复用与补查说明（仅供核实）" + roster.reason + " 未复核的缺口仍须保留。";
     if (prior) {

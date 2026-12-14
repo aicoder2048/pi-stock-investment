@@ -115,3 +115,12 @@ process.exitCode=await scheduledWatch("after-close",process.argv.slice(2),proces
     rmSync(root, { recursive: true, force: true });
   }
 }, 15000);
+
+import { eventAlert } from "./atw-watch";
+
+test("due checks do not invent news, even when a different symbol has multiple leads", () => {
+  const due = { symbol: "XYZ", detail: "XYZ · 研究假设复核到期（2026-07-06）" };
+  const news = { symbol: "ABC", detail: "ABC · 出口管制" };
+  expect(eventAlert([due])).not.toContain("重大事件");
+  expect(eventAlert([news, due, news])).toBe("ABC 发现新的重大事件线索，尚待核实。XYZ 研究假设已到复核日。详情见持续监控。");
+});
