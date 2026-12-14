@@ -7,7 +7,8 @@ import type { ComponentResult } from "./backtest";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import type { Submission, WatchUpdate } from "./contracts";
-import { readUpdate } from "./watch-update";
+import { savedWatchSummary } from "./ledger";
+import { readUpdate, unverifiedUpdate } from "./watch-update";
 
 export interface Board {
   briefs?: Brief[];
@@ -187,6 +188,11 @@ function readCases(db: Database, now: number): BoardCase[] {
   for (const { caseId, receipt, superseded, watchUpdate, ...row } of rows) {
     const run: BoardRun = { ...row, supersededEarnings: !!superseded, backtest: receipt ? JSON.parse(receipt) : null, steps: [] };
     if (watchUpdate && run.state === "done" && !run.decisionId) run.update = readUpdate(watchUpdate);
+    // Older reports discarded the entire abstention when the verdict included an explanation.
+    if (run.update?.impact === "证据不足" && run.update.counter === unverifiedUpdate) {
+      const original = readUpdate(savedWatchSummary(db, run.id) ?? "");
+      if (original?.impact === "证据不足") run.update = original;
+    }
     const c = cases.get(caseId)!;
     c.runs.push(run);
     if (run.decisionId) decisions.set(run.decisionId, c);

@@ -82,3 +82,8 @@ test("intraday reports are named 盘中", async () => {
   const { reportName } = await import("./report");
   expect(reportName("TSLA 怎么办", "## 投委会决议\n建议：减仓一半", new Date(2026, 11, 10, 12, 30, 5), true)).toBe("121026-盘中-TSLA-减仓一半-123005.pdf");
 });
+
+test("watch updates are labeled as research rather than committee decisions", () => {
+  const name = reportName("NVDA 研究", "研究复核 · 保留原决议与监控条件", new Date(2026, 11, 9, 22, 6, 5));
+  expect(name).toBe("120926-NVDA-研究复核-220605.pdf");
+});

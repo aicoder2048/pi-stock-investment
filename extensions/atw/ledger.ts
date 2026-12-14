@@ -91,6 +91,18 @@ CREATE TABLE IF NOT EXISTS outbox (
   runId TEXT PRIMARY KEY REFERENCES runs, event TEXT NOT NULL, created TEXT NOT NULL
 );`;
 
+/** Read the original PM checkpoint without reopening a completed review. */
+export function savedWatchSummary(db: Database, runId: string): string | undefined {
+  const row = db.query<{ fingerprint: string; payload: string; digest: string }, [string]>(
+    `SELECT r.fingerprint, s.payload, s.digest FROM steps s JOIN runs r USING(runId)
+     WHERE runId=? AND r.workflow IN ('research-watch@1','event-watch@1') AND r.state='done'
+       AND s.key='summary' AND s.payload IS NOT NULL AND length(s.payload)<=10000 AND json_valid(s.payload)`,
+  ).get(runId);
+  if (!row || row.digest !== digest([row.fingerprint, "summary", row.payload])) return;
+  const summary = JSON.parse(row.payload);
+  return typeof summary === "string" ? summary : undefined;
+}
+
 function digest(value: unknown) {
   const json = JSON.stringify(value, (_, v) =>
     v && typeof v === "object" && !Array.isArray(v)

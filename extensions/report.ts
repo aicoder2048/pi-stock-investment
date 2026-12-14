@@ -55,7 +55,7 @@ const pad = (n: number) => String(n).padStart(2, "0");
 
 /** reports/<mmddyy>-<short-description>-<hhmmss>.pdf, local time. */
 export function reportName(question: string, answer: string, when: Date, intraday = false): string {
-  const desc = [intraday ? "盘中" : "", findTicker(question, answer), findRecommendation(answer) ?? "投委会决议"]
+  const desc = [intraday ? "盘中" : "", findTicker(question, answer), answer.startsWith("研究复核 · ") ? "研究复核" : findRecommendation(answer) ?? "投委会决议"]
     .filter(Boolean)
     .join("-")
     .replace(/[\\/:*?"<>|\s]+/g, "-");
@@ -130,7 +130,7 @@ export async function saveReport(o: { question: string; answer: string; model: s
     "uv",
     [
       "run", "--quiet", "--with", "reportlab", "python", join(ROOT, "skills/finance-report-pdf/scripts/md2pdf.py"), md, out,
-      "--title", `${o.intraday ? "投委会盘中决议" : updated ? "投委会决议（更新）" : "投委会决议"}${ticker ? ` · ${ticker}` : ""}`,
+      "--title", `${o.answer.startsWith("研究复核 · ") ? "研究复核" : o.intraday ? "投委会盘中决议" : updated ? "投委会决议（更新）" : "投委会决议"}${ticker ? ` · ${ticker}` : ""}`,
       "--meta", `${stamp(o.when)} · ${o.model}`,
       "--footer", `圆桌派 Roundtable Pi · ${stamp(o.when)}`,
       "--logo", join(ROOT, "assets/logo/roundtable-pi.png"),

@@ -155,7 +155,7 @@ export async function deliver(root: string, path: string, runId: string, request
           .sort((a, b) => b.decidedAt!.localeCompare(a.decidedAt!))[0];
   const change = previous ? "上次 ATW 决议 " + conclusion(previous) + " → 本次 " + conclusion(run) : "本次 " + conclusion(run);
   const heading = run.baseDecisionId ? "研究复核 · 保留原决议与监控条件" : "研究复核 · 未形成新决议";
-  const answer = run.update ? heading + "\n\n" + describeUpdate(run.update) : [
+  const answer = run.update ? heading + "\n\n投资经理研究意见，所引事实仍需独立核实。\n\n" + describeUpdate(run.update) : [
     change,
     run.missing || run.reason,
     run.risk && "风控 · " + run.risk,

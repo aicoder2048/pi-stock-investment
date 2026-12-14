@@ -177,3 +177,39 @@ test("a failed event check waits for concurrent experts and resumes only the fai
     else process.env.COMMITTEE_CONCURRENCY = saved;
   }
 });
+
+test("preserve a reason attached to 证据不足 without upgrading or rewriting old outcomes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "atw-preserve-"));
+  const path = join(root, "ledger.sqlite");
+  try {
+    const ledger = new Ledger(path, () => now);
+    using db = ledger.db;
+    const { runId } = ledger.submit(request);
+    const current = (s: Submission) => s.snapshot;
+    const prior = await ledger.resume(runId, async () => ({ kind: "decision", action: "defer", quantity: 0, reason: "观察" }), current);
+    const id = ledger.eventReview(prior.decisionId!, day, "听证线索", request.snapshot)!;
+    const focus = watchFocus("听证线索");
+    const summary = JSON.stringify({ ...update, impact: "证据不足；缺少同时段的比较。" });
+    const parsed = watchUpdate(focus, summary, []);
+    expect(parsed.impact).toBe("证据不足");
+    expect(parsed.change).toContain("缺少同时段的比较");
+    expect(watchUpdate(focus, summary.replace("证据不足", "支持"), []).impact).toBe("证据不足");
+    const old = watchUpdate(focus, "{}", []);
+    await ledger.resume(
+      id,
+      async (_, step) => {
+        await step("summary", async () => summary);
+        return { kind: "no_proposal", missing: "旧记录", update: old };
+      },
+      current,
+    );
+    const stored = () => db.query("SELECT result FROM runs WHERE runId=?").get(id);
+    const before = stored();
+    expect(readBoard(path).cases[0].runs[0].update).toEqual(parsed);
+    expect(stored()).toEqual(before);
+    db.run("UPDATE steps SET payload=? WHERE runId=?", [JSON.stringify(summary.replace("同时段", "准确")), id]);
+    expect(readBoard(path).cases[0].runs[0].update).toEqual(old);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

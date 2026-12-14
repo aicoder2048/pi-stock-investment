@@ -181,6 +181,7 @@ function runView(r: BoardRun, c: BoardCase, validation: boolean) {
   ${r.error ? `<p class="warn">${esc(r.error)}</p>` : ""}
   ${r.update ? `<div class="opinion">
     <h4>对原判断的影响 · ${esc(r.update.impact)}</h4>
+    <small>投资经理研究意见，所引事实仍需独立核实。</small>
     <p><b>发生了什么</b>　${esc(r.update.change)}</p>
     <p><b>依据</b>　${esc(r.update.evidence)}</p>
     <p><b>反证与缺口</b>　${esc(r.update.counter)}</p>
@@ -658,7 +659,7 @@ function overview(board: Board, status: Status, pending: number) {
     if (!c.runs.length) add(c.symbol, c.created, "待启动", c.question, target);
     for (const r of c.runs) {
       const stage = r.workflow === "legacy@1" ? "历史决议" : isWatch(r) ? "持续监控" : r.baseDecisionId ? "复评" : "初评";
-      add(c.symbol, r.decidedAt ?? r.created, stage + " · " + result(r), excerpt(r.missing ?? r.reason ?? c.question), "run-" + r.id);
+      add(c.symbol, r.decidedAt ?? r.created, stage + " · " + result(r), excerpt(r.update?.change ?? r.missing ?? r.reason ?? c.question), "run-" + r.id);
     }
     const latest = c.runs[0];
     const noPlan = latest?.missing && !isWatch(latest);
