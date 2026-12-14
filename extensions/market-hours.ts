@@ -34,7 +34,9 @@ export function marketDays(year: number): MarketDay[] {
   const [em, ed] = easter(y);
   const goodFriday = new Date(Date.UTC(y, em - 1, ed - 2)).toISOString().slice(0, 10);
   const thanks = nth(y, 11, 4, 4);
+  const exceptional = ["2007-01-02", "2012-10-29", "2012-10-30", "2018-12-05", "2025-01-09"];
   const out: (MarketDay | undefined)[] = [
+    ...exceptional.filter(date => date.startsWith(y + "-")).map(date => ({date, name: "特别休市"})),
     (() => { const d = observed(y, 1, 1, false); return d ? { date: d, name: "元旦" } : undefined; })(),
     { date: iso(y, 1, nth(y, 1, 1, 3)), name: "马丁·路德·金纪念日" },
     { date: iso(y, 2, nth(y, 2, 1, 3)), name: "总统日" },

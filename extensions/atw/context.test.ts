@@ -389,3 +389,49 @@ test("a missing price does not hide dated public news or turn a headline into of
   expect(result.steps[0].state).toBe("missing");
   expect(result.steps.some((s) => s.state === "source")).toBeFalse();
 });
+
+test("event research pairs dates with market phases and keeps historical headlines out of official sources", async () => {
+  prices();
+  const calls: string[][] = [];
+  const result = await createContext(root, { question: "研究 NVDA 2026-03-20 股价异动原因" }, now, {
+    refreshPrices: async () => {},
+    gatherFundamentals: async () => ({ source: "fixture" }),
+    summarize: async () => {
+      throw Error();
+    },
+    historicalNews: () => async (_symbol, days) => {
+      calls.push(days);
+      return days.map((day) => ({
+        day,
+        status: "used",
+        detail: "线索",
+        leads: [
+          {
+            phase: "隔夜",
+            title: "历史标题",
+            timeET: day + " 08:00",
+            published: day + "T12:00:00Z",
+            url: "https://example.org/history",
+          },
+        ],
+      }));
+    },
+  });
+  expect(calls).toEqual([["2026-03-20"]]);
+  const s = result.steps[0].studies?.[0];
+  expect(s?.text).toContain("隔夜跳空");
+  expect(s?.text).toContain("个百分点");
+  expect(s?.news?.leads[0].title).toBe("历史标题");
+  expect(result.steps.some((step) => step.state === "source")).toBeFalse();
+  const { brief } = loadContext(root, result.contextId);
+  expect(brief.steps[0].studies).toEqual([s!]);
+  const { renderBoard } = await import("../../scripts/atw-dashboard");
+  const render = () => renderBoard({ briefs: [brief], cases: [], research: [] }, brief.created);
+  expect(render()).toContain("异动日对照 · 1 个交易日");
+  expect(render()).toContain('href="https://example.org/history"');
+  const lead = brief.steps[0].studies![0].news!.leads[0];
+  lead.title = "<img onerror=alert(1)>";
+  lead.url = "javascript:alert(1)";
+  expect(render()).toContain("&lt;img");
+  expect(render()).not.toContain("javascript:");
+});

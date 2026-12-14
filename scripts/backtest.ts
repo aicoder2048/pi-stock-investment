@@ -3,11 +3,15 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { backtest, commonOptions, formatBacktest, resolveRules, signalOptions, warmup, type Rules } from "../extensions/bt";
+import { dailySample, lastSession } from "../extensions/atw/backtest-data";
+import { prevTradingDay } from "../extensions/market-hours";
 import { renderBacktest } from "./backtest-page";
 import { parseCsv } from "../extensions/market-data";
 import type { Bar } from "../extensions/ta";
 
 const usage = `用法：just --no-dotenv bt 策略 本地K线.json 或 data/代码.csv [选项]
+联网日线：just bt 策略 美股代码 --source auto|massive [--bars 252] [--until YYYY-MM-DD]
+auto 优先本地，再尝试已启用的 Massive、Yahoo。massive 只用指定通道。--until 当日不计入。--audit 含原始样本供重放。
 策略及其默认参数（只能指定所选策略的参数）：
   ema_cross        --fast 20 --slow 50
   breakout         --lookback 20
@@ -57,11 +61,12 @@ function readBars(bytes: Buffer, csv: boolean): Bar[] {
   });
 }
 
-function main(argv: string[]): void {
+async function main(argv: string[]) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: {
     help: { type: "boolean", short: "h" }, report: { type: "boolean" }, side: { type: "string" },
     audit: { type: "boolean" }, html: { type: "boolean" },
     from: { type: "string" }, until: { type: "string" },
+    source: {type:"string"}, bars:{type:"string"},
     ...numericFlags,
   } });
   if (values.help) { console.log(usage); return; }
@@ -79,11 +84,33 @@ function main(argv: string[]): void {
   }
   const rules = resolveRules(strategy, side, false, options);
 
-  let bytes: Buffer;
-  try { bytes = readFileSync(path); }
-  catch { throw new Error(`无法读取本地 K 线文件：${JSON.stringify(path)}`); }
+  const source = values.source;
+  let input: Bar[],
+    sha256: string,
+    label = path;
+  let meta: { provider: string; note: string; start: string; end: string } | undefined;
   const csv = /\.csv$/i.test(path);
-  const input = readBars(bytes, csv);
+  if (values.from !== undefined) utcDay(values.from);
+  if (source !== undefined) {
+    if (source !== "massive" && source !== "auto") throw Error("指定代码回测时，--source 须为 auto 或 massive");
+    const day = values.until === undefined ? lastSession() : prevTradingDay(new Date(utcDay(values.until)).toISOString().slice(0, 10));
+    const count = Number(values.bars ?? 252);
+    if (!Number.isSafeInteger(count) || count < warmup(rules) + 50 || count > 5000)
+      throw Error("样本须覆盖预热及 50 根测试日线，最多 5000 根");
+    const data = await dailySample({ root: process.cwd(), symbol: path, day, count, source }, AbortSignal.timeout(20000));
+    ({ bars: input, sha256, ...meta } = data);
+    label = path + " · " + data.provider + " · " + data.note;
+  } else {
+    if (values.bars !== undefined) throw Error("--bars 只适用于指定 --source 的代码回测");
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(path);
+    } catch {
+      throw new Error(`无法读取本地 K 线文件：${JSON.stringify(path)}`);
+    }
+    input = readBars(bytes, csv);
+    sha256 = createHash("sha256").update(bytes).digest("hex");
+  }
   const boundary = (date: string) => {
     const time = utcDay(date);
     const index = input.findIndex(b => b.t >= time);
@@ -99,17 +126,16 @@ function main(argv: string[]): void {
     : { from: values.from, until: values.until, bars: bars.length - start };
   const { n, totalR, maxDrawdownR } = result.all;
   if (!Number.isFinite(totalR) || !Number.isFinite(maxDrawdownR)) throw new Error("回测结果非有限值，请检查价格和参数范围");
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
   if (values.html) {
-    console.log(renderBacktest(result, bars, path, sha256));
+    console.log(renderBacktest(result, bars, label, sha256));
     return;
   }
   if (values.report) {
     if (window) console.log(`测试窗口（UTC，左闭右开）：${window.from ?? "预热结束"} 至 ${window.until ?? "样本结束"}，空仓开始，共 ${window.bars} 根。`);
     console.log(formatBacktest(result, bars, {
-      symbol: resolve(path) === resolve("fixtures/ema-cross.json") ? "合成样本" : "标的未知",
-      interval: csv ? "1d" : "周期未知",
-      source: `${path}${csv ? "（日线 OHLC，未使用 adj_close）" : ""}（SHA-256 ${sha256}）`,
+      symbol: meta ? path : resolve(path) === resolve("fixtures/ema-cross.json") ? "合成样本" : "标的未知",
+      interval: meta || csv ? "1d" : "周期未知",
+      source: `${label}${csv ? "（日线 OHLC，未使用 adj_close）" : ""}（SHA-256 ${sha256}）`,
     }));
     return;
   }
@@ -127,14 +153,14 @@ function main(argv: string[]): void {
   } : undefined;
   console.log(JSON.stringify({
     ...audit,
-    sample: { path, sha256, barCount: input.length }, window,
+    sample: { path, sha256, barCount: input.length, ...meta, ...(meta&&values.audit?{bars:input}:{}) }, window,
     strategy, parameters: { side, ...parameters },
     metrics: { tradeCount: n, totalR, maxDrawdownR },
   }, null, 2));
 }
 
 if (import.meta.main) {
-  try { main(process.argv.slice(2)); }
+  try { await main(process.argv.slice(2)); }
   catch (error) {
     console.error(`回测失败：${(error as Error).message}\n${usage}`);
     process.exitCode = 1;

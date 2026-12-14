@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { dataKey, parseCsv, type Row } from "../market-data";
 import type { Market } from "./contracts";
 
-function samePrice(a: number, b: number) {
+export function samePrice(a: number, b: number) {
   return Math.abs(a - b) <= 0.01 + 1e-9;
 }
 

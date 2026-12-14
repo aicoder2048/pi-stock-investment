@@ -550,7 +550,20 @@ export default function btExtension(pi: ExtensionAPI) {
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     async execute(_id, params, signal, _onUpdate, ctx) {
       const { symbol, interval, bars: limit, rules, plan } = toolPlan(params);
-      const s = await loadSeries({ symbol, interval, limit }, ctx.cwd, signal);
+      const load = async () => {
+        const original = () => loadSeries({ symbol, interval, limit }, ctx.cwd, signal);
+        if (interval !== "1d" || params.bars === undefined || CRYPTO.test(symbol) || process.env.ATW_MASSIVE_MARKET !== "on")
+          return original();
+        const { dailySample, lastSession, supportsUSHistory } = await import("./atw/backtest-data");
+        if (!supportsUSHistory(symbol)) return original();
+        const timeout = AbortSignal.timeout(20000);
+        const data = await dailySample(
+          { root: ctx.cwd, symbol, day: lastSession(), count: limit, source: "auto" },
+          signal ? AbortSignal.any([signal, timeout]) : timeout,
+        );
+        return { symbol, interval, bars: data.bars, source: data.provider + " · " + data.note };
+      };
+      const s = await load();
       if (params.bars !== undefined && s.bars.length !== limit)
         throw new Error(`要求 ${limit} 根K线，实际取得 ${s.bars.length} 根，不能按指定样本验证`);
       if (s.bars.length < warmup(rules) + 50) throw new Error(`${symbol} ${interval} 只有 ${s.bars.length} 根K线，不够回测`);

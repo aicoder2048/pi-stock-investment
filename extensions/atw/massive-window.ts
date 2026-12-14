@@ -6,6 +6,7 @@ type Bar = { date: string; o: number; h: number; l: number; c: number };
 type HistoryBar = Bar & { v: number };
 type Window = { stock: Bar[]; spy: Bar[] };
 class WindowFailure extends Error {}
+class PriceConflict extends WindowFailure {}
 
 export function tradingSessions(cutoff: string, count: number): string[] {
   if (!Number.isSafeInteger(count) || count < 1 || count > 5000) throw new WindowFailure("日线数量须为 1 至 5000 的整数。");
@@ -31,7 +32,7 @@ function bars<T extends Bar>(rows: unknown, days: string[], project: (bar: Bar, 
     if (![o, h, l, c].every((n) => Number.isFinite(n) && n > 0) || h < Math.max(o, c) || l > Math.min(o, c))
       throw new WindowFailure("日线价格无效。");
     if (i > 0 && (c >= rows[i - 1].c * 1.8 || rows[i - 1].c >= c * 1.8))
-      throw new WindowFailure("相邻收盘价跳变，请核查拆股等公司行动。");
+      throw new PriceConflict("相邻收盘价跳变，请核查拆股等公司行动。");
     return project({ date, o, h, l, c }, v);
   });
 }
@@ -64,7 +65,7 @@ function request(cutoff: string, count: number, signal: AbortSignal, key: string
 
   return async function series<T extends Bar>(ticker: string, project: (bar: Bar, volume: unknown) => T): Promise<T[]> {
     const body = await get(`v2/aggs/ticker/${ticker}/range/1/day/${days[0]}/${cutoff}?adjusted=false&sort=asc&limit=50000`);
-    if (body.ticker !== ticker || body.adjusted !== false) throw new WindowFailure("日线代码或复权口径不符。");
+    if (body.ticker !== ticker || body.adjusted !== false) throw new PriceConflict("日线代码或复权口径不符。");
     const rows = bars(body.results, days, project);
     const last = await get(`v1/open-close/${ticker}/${cutoff}?adjusted=false`);
     if (
@@ -75,7 +76,7 @@ function request(cutoff: string, count: number, signal: AbortSignal, key: string
       last.close <= 0 ||
       last.close.toFixed(2) !== rows[count - 1].c.toFixed(2)
     )
-      throw new WindowFailure("日线与指定日期的收盘记录不符。");
+      throw new PriceConflict("日线与指定日期的收盘记录不符。");
     signal.throwIfAborted();
     return rows;
   };
@@ -92,7 +93,7 @@ export async function massiveHistory(
   signal: AbortSignal,
   key = massiveKey(),
   read: Reader = fetch,
-): Promise<{ rows: HistoryBar[] } | { error: string }> {
+): Promise<{ rows: HistoryBar[] } | { error: string; conflict?: true }> {
   try {
     const series = request(cutoff, count, signal, key, read);
     const rows = await series(tickerFor(symbol), (bar, v) => {
@@ -101,7 +102,8 @@ export async function massiveHistory(
     });
     return { rows };
   } catch (e) {
-    return { error: "Massive 回测行情" + failure(e, signal) };
+    const error = "Massive 回测行情" + failure(e, signal);
+    return e instanceof PriceConflict ? { error, conflict: true } : { error };
   }
 }
 

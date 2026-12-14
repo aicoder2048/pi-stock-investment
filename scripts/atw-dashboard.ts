@@ -104,6 +104,7 @@ function backtestView(b: BoardRun["backtest"]) {
   <p>平均每笔 ${r(b.avgR)}　双倍费用 ${r(b.doubleCostAvgR)}　期末 ${r(b.totalR)}　收盘最大回撤 ${r(b.drawdownR)}</p>
   <p>${t ? `高于 ${esc(t.betterCount)} / ${esc(t.count)} 组移位对照，中位数 ${r(t.medianR)}，差额 ${r(t.differenceR)}。` : "无可用时点对照。"}${b.maxNotionalPct > 100 ? "入场金额曾超过初始资金。" : ""}</p>
   <small>仅检验技术规则，未验证草案成交价。不得据此增加仓位。</small>
+  ${b.provider?`<p>回测数据 · ${esc(b.provider)} · ${esc(b.note)}</p>`:""}
   <details><summary>规则和样本摘要</summary><code>${esc(JSON.stringify(b.plan))}</code>SHA-256　${esc(b.sha256)}</details></div>`;
 }
 
@@ -418,6 +419,31 @@ function hostSources(b: Brief, id: (n: number) => string) {
   return `<section class="dates host-sources"><h3>AI 补充资料与影响</h3><small>来源需独立核实。同期涨跌不能证明因果，盘后公开的资料不能解释当日收盘。</small>${rows.join("")}</section>`;
 }
 
+function eventComparison(brief: Brief) {
+  const rows = brief.steps.find((s) => s.studies?.length)?.studies;
+  if (!rows?.length) return "";
+  return `<details class="timeline studies"><summary>异动日对照 · ${rows.length} 个交易日</summary>
+    <small>美东时间 · 前一交易日收盘至当日收盘前。盘中报道不能解释开盘跳空。新闻标题仅供追查，时间先后不能证明因果。</small>
+    ${rows
+      .map(({ move, news }) => {
+        const price = (label: string, r: Pick<typeof move, "stock" | "spy">) =>
+          `<div><small>${label}</small><b class="${r.stock < 0 ? "warn" : "ok"}">${pct(r.stock)}</b>　SPY ${pct(r.spy)}<br><small>相差 ${r.stock > r.spy ? "+" : ""}${((r.stock - r.spy) * 100).toFixed(2)} 个百分点</small></div>`;
+        const leads = news?.leads
+          .map((item) => {
+            const url = URL.parse(item.url);
+            const title =
+              url?.protocol === "https:" && !url.username && !url.password && !url.port
+                ? `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(item.title)} ↗</a>`
+                : esc(item.title);
+            return `<div><time>${esc(item.timeET)} · ${esc(item.phase)}</time><span>${item.tickerInTitle === false ? "<small>标题未含代码 · </small>" : ""}${title}</span></div>`;
+          })
+          .join("");
+        return `<section><strong>${esc(move.day)} · ${esc(brief.symbol)}</strong><div class="study-moves">${price("全天", move)}${move.split ? price("隔夜跳空", move.split.gap) + price("盘中", move.split.intraday) : "开盘价不足，无法分解"}</div>
+      <small>${news ? "Massive · " + esc(news.detail) : "未查询历史新闻，仅作行情对照。"}</small><div class="study-leads">${leads ?? ""}</div></section>`;
+      })
+      .join("")}</details>`;
+}
+
 function timeline(b: Brief, id: (n: number) => string) {
   const entries: { date: string; html: string }[] = [];
   const sources: string[] = [];
@@ -511,6 +537,7 @@ function briefing(board: Board) {
  }
  ${hostSources(b, id)}
  ${judgment(b, link)}
+ ${eventComparison(b)}
  ${timeline(b, id)}
  ${b.manager ? managerPlan(b.manager, link) : ""}
  ${note && (b.manager?.host || b.automatic) && b.manager?.status!=="conflict" && b.manager?.inspection!=="incomplete" && metrics ? `<details><summary>交给 ATW 评估</summary><p>提交前复核标的、收盘日与证据。会调用模型，不下单。</p><code>just atw review ${esc(b.symbol)} --brief ${briefId(b)}</code></details>`:""}
@@ -539,6 +566,10 @@ const style = `
 .quality>div,.manager-plan>div{display:grid;grid-template-columns:5em minmax(0,1fr);gap:4px 16px;font-size:14px;margin-top:6px;color:var(--ink)}
 .manager-plan>div{grid-template-columns:14em minmax(0,1fr);padding-top:6px;border-top:1px solid var(--line)}
 .manager-plan summary,.pm summary,.timeline summary{font-weight:550;font-size:14px}.manager-plan b{font-weight:500}
+.studies section{padding:12px 0;border-bottom:1px solid var(--line)}
+.study-moves{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:8px 0}.study-moves small:first-child{display:block}.study-moves b{font-size:18px}
+.study-leads>div{display:grid;grid-template-columns:14em 1fr;gap:8px;margin-top:5px}.study-leads time{color:var(--ink2)}
+@media(max-width:700px){.study-leads>div{display:block}.study-leads time{display:block}.study-moves{grid-template-columns:1fr}.study-moves small:first-child{display:inline-block;min-width:6em}}
 .pm,.timeline{font-size:14px;color:var(--ink)}
 .pm>summary,.timeline>summary{color:var(--accent)}
 .theories,.dates,.weights{margin-top:10px}.theories>div,.dates>div,.weights>div{display:grid;gap:6px 18px;padding:9px 0;border-bottom:1px solid var(--line);grid-template-columns:1fr repeat(3,1.55fr)}

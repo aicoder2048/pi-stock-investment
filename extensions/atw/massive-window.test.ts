@@ -145,7 +145,7 @@ test("history requires finite nonnegative volume, rejects truncation and final p
   }
   const withVolume = (b: ReturnType<typeof feed>) => b.results.forEach(row => Object.assign(row, { v: 42 }));
   const wrongClose = fixture(withVolume, {close: 610});
-  expect(await massiveHistory("SPY", cutoff, 21, signal, key, wrongClose)).toHaveProperty("error");
+  expect(await massiveHistory("SPY", cutoff, 21, signal, key, wrongClose)).toHaveProperty("conflict", true);
   expect(await massiveHistory("SPY", cutoff, 22, signal, key, fixture(withVolume))).toHaveProperty("error");
   const oversized = async () => new Response(" ".repeat(3000000) + key);
   const failed = await massiveHistory("SPY", cutoff, 21, signal, key, oversized);

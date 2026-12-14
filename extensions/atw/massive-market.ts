@@ -163,7 +163,7 @@ export type EventCoverage = {
   day: string;
   status: "used" | "empty" | "unavailable";
   detail: string;
-  leads: { published: string; timeET: string; phase: "隔夜" | "盘中"; title: string; url: string }[];
+  leads: { published: string; timeET: string; phase: "隔夜" | "盘中"; tickerInTitle?: boolean; title: string; url: string }[];
 };
 
 export async function massiveEvents(
@@ -217,7 +217,11 @@ export async function massiveEvents(
         titles.add(normalized);
         const phase = at < open ? "隔夜" : "盘中";
         if (++counts[phase] > 2) continue;
-        leads.push({ published: new Date(at).toISOString(), timeET: date + " " + time, phase, title, url });
+        const tickerInTitle = title
+          .toUpperCase()
+          .split(/[^A-Z0-9.-]+/)
+          .some((word) => word.replace(/[.-]+$/, "").replace("-", ".") === ticker);
+        leads.push({ tickerInTitle, published: new Date(at).toISOString(), timeET: date + " " + time, phase, title, url });
       }
       const truncated = data.next_url || data.results.length >= 100;
       const detail =

@@ -18,6 +18,25 @@
 2. 固定标的、选择理由、数据来源、周期、样本边界、方向、信号、止损、止盈、时间退出和单边费用。不要回看涨幅后才挑标的。核对缺失交易日、拆股及价格口径。
 3. 预留一段从未用于选规则的数据。先运行较早区间。冻结规则后再运行预留区间。看过结果后改规则，要另找未看过的样本或记录未来信号。
 
+## 按美股代码取样
+
+```bash
+just bt breakout META --source auto --bars 252 --max-hold 10 --report
+```
+
+默认截止到最近已确认收盘的交易日。`--until YYYY-MM-DD` 排除当天。`--bars` 包含预热，最多 5000 根。指定 `--from` 时要给起点之前留足预热日线。
+
+- `auto` 先查完整本地样本。缺数据时，如果已设置 `ATW_MASSIVE_MARKET=on`，尝试 Massive。未启用、没有密钥、无权限或限流时可用 Yahoo。一次回测只采用一家来源的整段数据，不写回本地行情。
+- `--source massive` 明确请求 Massive，需要 `POLYGON_API_KEY`。失败时直接报告原因。缺少完整交易日、发现收盘冲突或相邻收盘价相差达到 1.8 倍时，先检查样本、复权与公司行动。跨来源重叠收盘允许 0.01 美元误差。价格检查无法识别所有拆股或供应商修订。
+- 查看报告中的来源和样本指纹。用 `--audit` 在本机保存当次输入和结果，保留相同规则后可离线复算。以下示例按原顺序导出日线，使文件指纹与取样指纹相同。
+
+```bash
+mkdir -p reports
+just bt breakout META --source auto --bars 252 --max-hold 10 --audit > reports/meta-audit.json
+bun -e 'const r = await Bun.file("reports/meta-audit.json").json(); await Bun.write("reports/meta-bars.json", JSON.stringify(r.sample.bars))'
+just --no-dotenv bt breakout reports/meta-bars.json --max-hold 10 --audit > reports/meta-replay.json
+```
+
 ## 离线复现
 
 先运行合成样本，检查成交明细。去掉 `--report` 可获得含文件 SHA-256 的 JSON 摘要。

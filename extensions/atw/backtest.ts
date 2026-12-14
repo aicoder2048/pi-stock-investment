@@ -1,9 +1,7 @@
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dailySample, type HistorySource } from "./backtest-data";
 import { isDeepStrictEqual } from "node:util";
 import { backtest, toolPlan, warmup, type Strategy } from "../bt";
-import { dataKey, parseCsv } from "../market-data";
+import { dataKey } from "../market-data";
 import type { Submission } from "./contracts";
 
 export interface DailyPlan {
@@ -43,43 +41,23 @@ export const draftInstruction = [
   "仅加对应专属参数：ema_cross 用 fast/slow，breakout 用 lookback，supertrend 用 atr_len/factor，macd_divergence 用 min_shallower。",
 ].join("\n");
 
-export function testComponent(root: string, input: Submission, plan: DailyPlan) {
+export async function testComponent(root: string, input: Submission, plan: DailyPlan, source: HistorySource = "local") {
   const { day, close } = input.snapshot;
   const { rules } = toolPlan(dailyPlan(plan, input.symbol, input.direction));
-  const key = dataKey(input.symbol);
-  const file = join(root, "data", key.key + ".csv");
-  if (!existsSync(file)) throw new Error("回测需要本地股票日线 data/" + key.key + ".csv");
-  const lines = readFileSync(file, "utf8").trim().split(/\r?\n/);
-  const history = lines
-    .slice(1)
-    .filter((line) => line.slice(0, 10) <= day)
-    .slice(-plan.bars);
-  const rows = parseCsv([lines[0], ...history].join("\n"));
-  if (rows.length !== plan.bars || rows.at(-1)?.date !== day || rows.at(-1)?.c !== close)
-    throw new Error("回测日线不足或末日收盘与快照不一致，请核对本地行情");
-  const bars = rows.map(({ date, o, h, l, c, v }, i) => {
-    const t = Date.parse(date + "T00:00:00Z");
-    if (
-      !Number.isFinite(t) ||
-      new Date(t).toISOString().slice(0, 10) !== date ||
-      (i && date <= rows[i - 1].date) ||
-      l <= 0 ||
-      l > Math.min(o, c) ||
-      h < Math.max(o, c) ||
-      !Number.isFinite(v) ||
-      v < 0
-    )
-      throw new Error("回测日线必须按交易日升序且 OHLCV 有效");
-    return { t, o, h, l, c, v };
-  });
+  const { bars, provider, note, start, sha256 } = await dailySample(
+    { root, symbol: input.symbol, day, count: plan.bars, source, close },
+    AbortSignal.timeout(20000),
+  );
   const b = backtest(bars, rules);
   const t = b.timing;
   return {
     scope: "signal" as const,
     plan,
-    start: rows[0].date,
+    start,
+    provider,
+    note,
     end: day,
-    sha256: createHash("sha256").update(JSON.stringify(bars)).digest("hex"),
+    sha256,
     verdict: b.verdict.verdict,
     trades: b.all.n,
     recentTrades: b.recent.n,
@@ -100,4 +78,4 @@ export function testComponent(root: string, input: Submission, plan: DailyPlan) 
       : null,
   };
 }
-export type ComponentResult = ReturnType<typeof testComponent>;
+export type ComponentResult = Awaited<ReturnType<typeof testComponent>>;

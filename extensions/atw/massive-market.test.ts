@@ -230,3 +230,10 @@ test("unavailable news is distinct from an empty feed, with at most five distinc
   await massiveEvents("META", days, now, AbortSignal.abort(), key, read);
   expect(calls).toBe(5);
 });
+
+test("a vendor ticker tag does not imply that the headline names the ticker", async () => {
+  const [result] = await massiveEvents("META", [market.end], now, signal, key, async () =>
+    Response.json({ results: [article("2026-12-11T12:00:00Z", "Meta opens"), article("2026-12-11T13:00:00Z", "Metaverse outlook")] }),
+  );
+  expect(result.leads.map((item) => item.tickerInTitle)).toEqual([true, false]);
+});

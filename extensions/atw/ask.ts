@@ -1,3 +1,5 @@
+import { SampleFailure } from "./backtest-data";
+import { attributionLimit, eventDays, studyMoves, type Study } from "./event-study";
 import { researchPrices, publicNews, type SourceRecord } from "./sources";
 import { watchBrief } from "./research-watch";
 import { reviewedFeedback } from "./feedback";
@@ -30,6 +32,7 @@ type Step = {
   topic?: Topic;
   external?: import("./host").HostSource;
   expert?: import("./research").Issue["expert"];
+  studies?: Study[];
   moves?: Move[];
   sessions?: string[];
   disclosures?: import("./disclosures").Disclosure[];
@@ -63,7 +66,9 @@ function backtestReview(b: ComponentResult): Step {
     title: "交易规则验证",
     state: "done",
     finding: `${name} · ${rules.side === "long" ? "做多" : "做空"} · 最多持有 ${rules.max_hold} 日 · 单边成本 ${rules.cost_pct}%\n ${b.start} 至 ${b.end}，${b.trades} 笔平仓。平均每笔 ${b.avgR === null ? "未知" : b.avgR.toFixed(2) + "R"}，最大收盘回撤 ${b.drawdownR.toFixed(2)}R。\n${timing ? `超过 ${timing.betterCount} / ${timing.count} 组移位对照。` : "没有可用的择时对照。"}`,
-    why: "R 是每笔计划风险。移位对照把同一信号挪到其他时间，帮助区分择时效果和市场走势。模拟结果未核实实际成交。",
+    why:
+      (b.provider ? b.provider + " · " + b.note + " " : "") +
+      "R 是每笔计划风险。移位对照把同一信号挪到其他时间，帮助区分择时效果和市场走势。模拟结果未核实实际成交。",
   };
 }
 
@@ -251,14 +256,27 @@ export async function collectResearch(
         let receipt = selected?.runs.find((r) => r.decisionId && r.decisionId === selected.currentDecisionId)?.backtest;
         if (explicitPlan?.backtest) {
           try {
-            receipt = testComponent(root, explicitPlan, explicitPlan.backtest);
+            receipt = await testComponent(root, explicitPlan, explicitPlan.backtest, automatic ? "auto" : "local");
           } catch (error) {
             if (!automatic) throw error;
-            steps.push(missing("交易规则验证", "指定回测未能完成。", "核对样本截止日、日线和方案参数，保留其他研究结果。"));
+            const detail = error instanceof SampleFailure ? error.message : "指定回测未能完成。";
+            const status = error instanceof SampleFailure ? error.status : "unavailable";
+            if (status === "conflict") conflicts.push(detail);
+            sources.push({ scope: "回测日线", provider: "自动取样", status, detail });
+            steps.push(missing("交易规则验证", detail, "核对样本截止日、日线和方案参数，保留其他研究结果。"));
             break;
           }
         }
-        if (receipt) publicFacts.push(backtestReview(receipt).finding);
+        if (receipt) {
+          publicFacts.push(backtestReview(receipt).finding);
+          if (receipt.provider)
+            sources.push({
+              scope: "回测日线",
+              provider: receipt.provider,
+              status: "used",
+              detail: receipt.note + " SHA-256 " + receipt.sha256,
+            });
+        }
         steps.push(
           receipt
             ? backtestReview(receipt)
@@ -302,7 +320,11 @@ export async function collectResearch(
     const price = steps.find((s) => s.market);
     const onBackup = price?.market?.backup === "Massive";
     const merger = /合并|并购|收购|谈判|merger|acquisition|negotiations?/i.test(question);
-    const [market, web, report] = await Promise.all([
+    const { days: selectedDays, skipped: missingDates } = event
+      ? eventDays(daily, price?.market?.start, question)
+      : { days: [], skipped: [] };
+    const [studies, market, web, report] = await Promise.all([
+      studyMoves(symbol, selectedDays, now, services.historicalNews?.()),
       !onBackup &&
         price?.market &&
         services.marketCheck?.(symbol, price.market, now, AbortSignal.timeout(8000)).catch(() => ({
@@ -331,6 +353,26 @@ export async function collectResearch(
           }))
         : undefined,
     ]);
+    if (missingDates.length) {
+      const detail =
+        "以下日期未做单日归因（缺少连续行情或超出 5 天上限）" +
+        missingDates.join("、") +
+        "。请用 event-study 核对指定交易日，不能用其他日期替代。";
+      checks.push(detail);
+      sources.push({ scope: "历史事件", provider: "研究样本", status: "unavailable", detail });
+    }
+    if (price && studies.length) {
+      price.studies = studies;
+      const rows = studies.flatMap((s) => (s.news ? [s.news] : []));
+      if (rows.length) {
+        for (const row of rows)
+          sources.push({ scope: "事件 " + row.day, provider: "Massive", status: row.status, detail: row.detail });
+      } else
+        sources.push({ scope: "历史新闻", provider: "Massive", status: "disabled", detail: "只做异动日行情分解，历史新闻未启用。" });
+      const info = "历史异动对照 · " + attributionLimit;
+      checks.push(info);
+      publicFacts.push(info, ...studies.map((study) => JSON.stringify(study)));
+    }
     if (market && price) {
       sources.push(...(market.sources ?? []));
       checks.push(...market.checks);

@@ -1,3 +1,4 @@
+import { historicalNews } from "./event-study";
 import { researchExperts, skill } from "./skills";
 import { checkDisclosures, type DisclosureCheck, type Disclosure } from "./disclosures";
 import { parseWorkerEvents, piPrompt, runProcess, WORKER_FLAGS } from "../committee";
@@ -70,6 +71,7 @@ function evidenceFor(steps: Steps) {
     topic: s.topic,
     status: s.state,
     tradingDays: s.sessions,
+    eventStudies: s.studies,
     content:
       s.disclosures || s.expert === "news" || s.finding.length <= 5000
         ? s.finding
@@ -201,6 +203,7 @@ async function generatePlan(root: string, prompt: string) {
 
 export const researchServices = {
   generatePlan,
+  historicalNews,
   refreshPrices,
   gatherFundamentals,
   summarize,
@@ -225,9 +228,18 @@ export const researchServices = {
 };
 export type ResearchServices = Omit<
   typeof researchServices,
-  "generatePlan" | "inspect" | "disclosures" | "searchWeb" | "marketCheck" | "backupWindow" | "newsBackup" | "refreshPrices"
+  | "generatePlan"
+  | "inspect"
+  | "disclosures"
+  | "searchWeb"
+  | "marketCheck"
+  | "backupWindow"
+  | "newsBackup"
+  | "refreshPrices"
+  | "historicalNews"
 > & {
   refreshPrices: (root: string, symbol: string, now: number) => Promise<Awaited<ReturnType<typeof refreshPrices>> | void>;
+  historicalNews?: typeof historicalNews;
   newsBackup?: typeof researchServices.newsBackup;
   backupWindow?: typeof researchServices.backupWindow;
   searchWeb?: typeof searchWeb;

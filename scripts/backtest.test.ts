@@ -173,3 +173,15 @@ test("bt exposes inspectable equity and every trade without altering compact JSO
     expect(invoke(["ema_cross", path, ...args, "--html", "--report"]).code).not.toBe(0);
   }, "bt");
 });
+
+test("ticker backtests reject invalid windows and never silently replace a requested paid source", () => {
+  withCli((invoke) => {
+    const run = (...flags: string[]) => invoke(["breakout", "META", "--source", "massive", ...flags]);
+    expect(run("--bars", "1").err).toContain("预热");
+    expect(run("--until", "2025-02-30").code).not.toBe(0);
+    const missing = run("--until", "2025-01-11");
+    expect(missing.code).not.toBe(0);
+    expect(missing.err).toContain("未配置密钥");
+    expect(missing.out).toBe("");
+  });
+});

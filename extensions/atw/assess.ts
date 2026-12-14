@@ -181,7 +181,9 @@ export function createAssess(root: string, worker?: AssessmentWorker): Assess {
     }
 
     const plan = draft.backtest;
-    const backtest = plan ? await step("backtest", async () => testComponent(root, submission, plan)) : undefined;
+    const backtest = plan
+      ? await step("backtest", () => testComponent(root, submission, plan, process.env.ATW_MASSIVE_MARKET === "on" ? "auto" : "local"))
+      : undefined;
     if (backtest) {
       if (!isDeepStrictEqual(backtest.plan, plan) || backtest.end !== snapshot.day) throw new Error("回测检查点不匹配");
       input.context +=

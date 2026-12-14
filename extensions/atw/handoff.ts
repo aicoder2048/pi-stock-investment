@@ -97,6 +97,16 @@ function evidenceStep(step: Brief["steps"][number], ref: number, created: string
     expert,
     finding: sources?.length ? undefined : excerpt(step.finding, state === "opinion" ? 1400 : 1000),
     why: excerpt(step.why),
+    eventStudies: step.studies?.slice(0, 5).map(({ move, text, news }) => ({
+      day: sourceDate(move.day, created),
+      comparison: excerpt(text, 350),
+      headlineLeadsOnly: news?.leads.slice(0, 4).map((item) => ({
+        timeET: excerpt(item.timeET, 20),
+        phase: item.phase,
+        title: excerpt(item.title, 240),
+        url: publicUrl(item.url),
+      })),
+    })),
     sources,
     external: external && {
       published: sourceDate(external.published, created),

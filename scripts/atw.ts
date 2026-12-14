@@ -58,7 +58,8 @@ just atw ask "回测 NVDA 突破策略" --plan trading/examples/assessment-bt.js
 
 just atw demo
 just atw dashboard [--open]
-just atw backtest FILE | attribution [CASE_ID]
+just atw backtest FILE [--source local|auto|massive] | attribution [CASE_ID]
+just atw event-study META 2026-12-11 [--local]  查看指定交易日隔夜和盘中行情、新闻时间
 just atw submit FILE | list | show CASE_ID | close CASE_ID
 just atw resume RUN_ID [SNAPSHOT] | cancel RUN_ID | refresh RUN_ID SNAPSHOT
 just atw validate-market [MARKET] | scan [--dry-run] [MARKET] | score [MARKET]
@@ -333,10 +334,16 @@ export async function runAtw(args: string[], root: string): Promise<number> {
       return 0;
     }
     if (command === "attribution" && args.length <= 2) return print(attributionReport(readBoard(path), id));
-    if (command === "backtest" && args.length === 2) {
+    if (command === "event-study" && id && option && (args.length === 3 || (args.length === 4 && reason === "--local"))) {
+      const { eventStudy } = await import("../extensions/atw/event-study");
+      return print(await eventStudy(root, id, option, reason === "--local"));
+    }
+    if (command === "backtest" && id) {
+      const source = args.length === 2 ? "local" : args.length === 4 && args[2] === "--source" ? args[3] : undefined;
+      if (source !== "auto" && source !== "massive" && source !== "local") throw Error("回测来源须为 --source local、auto 或 massive");
       const input = submission(json(id), root);
       if (!input.backtest) throw new Error("预览需要显式 backtest 规则");
-      return print(testComponent(root, input, input.backtest));
+      return print(await testComponent(root, input, input.backtest, source));
     }
     if (command === "methods" && args.length === 1) return print(methods);
     if (command === "validate-market" || command === "scan" || command === "score") {
