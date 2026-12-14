@@ -27,3 +27,13 @@ __pycache__/
 
 # personal notes and plans (local only)
 TODO/
+
+# Tiny Software Factory runtime and build output
+dist/
+.data/
+*.log
+.worktrees/
+
+# Local agent traces and code search index
+/.audit/
+/.codegraph/
