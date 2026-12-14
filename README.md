@@ -152,6 +152,7 @@ PI_MODEL=openai-codex/gpt-6.2-astra just pi-pm   # 其他模型写全名
 | `/atw:voice test`、`/atw:voice replay`、`/atw:voice status` | 试听、重播本会话最近的简报或评估、查看设置 |
 | `/atw:voice all`、`/atw:voice off` | 连普通回答也读、关闭并停止播报 |
 | `/atw:voice local`、`/atw:voice edge` | Mac 本地合成、微软在线合成 |
+| `/atw:watchlist` | 查看研究跟踪。用 `/atw:watchlist add NVDA` 跟踪最新简报，用 `/atw:watchlist stop NVDA` 停止 |
 | `/atw:review` | 输入 `/atw:review NVDA` 评估本会话刚交付的简报。加 `--follow` 预约决议后的复评 |
 | `/atw:data status` | 市场数据库：每个代码的行数和日期范围 |
 | `/atw:data update` / `/atw:data update all` / `/atw:data update NVDA AAPL` | 更新跟踪中的代码 / 全部 CSV / 指定代码 |
@@ -194,7 +195,8 @@ just atw review ollama NVDA
 ```sh
 just schedule status          # 查看定时任务
 just atw intraday             # 只预览。休市时跳过
-just atw events               # 联网预览有监控条件的股票的重大事件，不调用模型
+just atw watchlist            # 查看研究假设、反证和下次核查时间
+just atw events NVDA          # 联网预览受监控股票的重大事件与到期核查，不调用模型
 just atw after-close          # 只预览盘后命中与到期评分
 just dashboard                # 打开统一工作台，必要时刷新事件日历
 just atw dashboard --open     # 用本地数据生成并打开同一个工作台
@@ -202,7 +204,7 @@ just atw dashboard --open     # 用本地数据生成并打开同一个工作台
 
 新安装用 `just schedule install` 在当前项目目录启用。只在一个目录安装。定时任务默认遇到复评会调用 Pi，可能计费。`ATW_WATCH=ledger` 只记录命中、提醒与待办，`COMMITTEE_WATCH=off` 暂停定时值守。手动命令需加 `--apply` 才保存，加 `--apply --resume` 才调用模型。盘中报价可能延迟。没有有效持仓时只交付研究意见。
 
-[重大事件监控](docs/atw-cli.md#跟踪重大事件)默认关闭。设置 `ATW_EVENTS=notify` 后，盘中和盘后任务会向 Google News 和 Yahoo Finance 查询受监控标的，记录并提醒新的英文新闻线索。设置 `ATW_EVENTS=resume` 可调用模型核查，可能计费。每个标的每天最多创建一次事件复核。复核保留原决议和价格条件。
+[重大事件监控](docs/atw-cli.md#跟踪重大事件)默认关闭。即使没有交易方案，也能用 `just atw watchlist add NVDA` 跟踪已交付的研究。设置 `ATW_RESEARCH_WATCH=auto` 让后续合格研究自动加入。设置 `ATW_EVENTS=notify` 让盘中和盘后任务查询公开新闻和披露、提醒并排队，或用 `ATW_EVENTS=resume` 自动调用模型复核，可能计费。每只股票每个美东日最多新建一次事件或研究假设复核。复核保留原决议和价格条件。
 
 要停止跟踪单个议题，先用 `just atw list` 找到编号，再用 `just atw close CASE_ID`。历史决议和评分保留。要看任务日志，打开 `logs/schedule/`。原来的 `journal/` 仅用于历史查阅与一次性导入。
 
