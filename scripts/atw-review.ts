@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parseAtwReviewArgs, pinInput, type AssessmentWorker } from "../extensions/atw-review";
 import { scopeNote, trackAssessment, type ReviewProgress, type ReviewScope } from "../extensions/atw/review-progress";
+import { describeUpdate } from "../extensions/atw/watch-update";
 import { createAssess } from "../extensions/atw/assess";
 import type { Snapshot, Submission } from "../extensions/atw/contracts";
 import { currentSnapshot } from "../extensions/atw/inputs";
@@ -145,11 +146,14 @@ export async function deliver(root: string, path: string, runId: string, request
   if (!run) throw Error("未找到刚保存的评估");
   const previous = run.baseDecisionId
     ? runs.find((r) => r.decisionId === run.baseDecisionId)
-    : runs
-        .filter((r) => r.id !== runId && r.workflow !== "legacy@1" && r.decisionId && r.decidedAt! <= (run.decidedAt ?? run.created))
-        .sort((a, b) => b.decidedAt!.localeCompare(a.decidedAt!))[0];
+    : run.update || run.workflow === "research-watch@1"
+      ? undefined
+      : runs
+          .filter((r) => r.id !== runId && r.workflow !== "legacy@1" && r.decisionId && r.decidedAt! <= (run.decidedAt ?? run.created))
+          .sort((a, b) => b.decidedAt!.localeCompare(a.decidedAt!))[0];
   const change = previous ? "上次 ATW 决议 " + conclusion(previous) + " → 本次 " + conclusion(run) : "本次 " + conclusion(run);
-  const answer = [
+  const heading = run.baseDecisionId ? "研究复核 · 保留原决议与监控条件" : "研究复核 · 未形成新决议";
+  const answer = run.update ? heading + "\n\n" + describeUpdate(run.update) : [
     change,
     run.missing || run.reason,
     run.risk && "风控 · " + run.risk,
@@ -197,7 +201,7 @@ export async function deliver(root: string, path: string, runId: string, request
   }
   const item = reviewSpeech(symbol, run, previous);
   if (!quiet || !run.action || !previous || item.changed || previous.reason !== run.reason) {
-    announce("ATW " + symbol, change + "。" + (run.missing || run.reason));
+    announce("ATW " + symbol, run.update ? item.brief : change + "。" + (run.missing || run.reason));
     await output.voice(item);
   }
 }

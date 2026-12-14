@@ -1,0 +1,140 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { reviewSpeech } from "../lib/speech";
+import { createAssess } from "./assess";
+import type { Submission } from "./contracts";
+import { Ledger } from "./ledger";
+import { readBoard } from "./queries";
+import { watchFocus, watchUpdate } from "./watch-update";
+
+const day = "2026-07-06";
+const now = Date.parse(day + "T15:00:00Z");
+const request: Submission = {
+  symbol: "XYZ",
+  question: "增长预期是否成立？",
+  model: "test/model",
+  requestId: "watch",
+  direction: null,
+  benchmark: "SPY",
+  snapshot: {
+    day: "2026-07-02",
+    asOf: new Date(now).toISOString(),
+    validUntil: new Date(now + 3600_000).toISOString(),
+    close: 100,
+    benchmarkClose: 300,
+    portfolioHash: "a".repeat(64),
+    policy: { currency: "USD", maxRisk: 50, sides: ["long"] },
+  },
+  rules: [{ below: 95, expires: day }],
+};
+const quote = "2026-07-03 公司下调年度营收指引";
+const official = "原文节选 · SEC EDGAR · 2026-07-03 · https://example.org · 〔" + quote + "〕";
+const update = {
+  change: "营收指引低于原先的增长预期。",
+  impact: "削弱",
+  evidence: "公司披露〔" + quote + "〕。",
+  counter: "现金流仍有韧性，但缺少同季数据。",
+  next: "核对下一季现金流和指引。",
+};
+
+test("review checks the linked decision, routes specialists and persists the same PM comparison for dashboard and speech", async () => {
+  const root = mkdtempSync(join(tmpdir(), "watch-update-"));
+  try {
+    const path = join(root, "watch.sqlite");
+    const ledger = new Ledger(path, () => now);
+    using db = ledger.db;
+    const { runId } = ledger.submit(request);
+    const current = (s: Submission) => s.snapshot;
+    const previous = await ledger.resume(
+      runId,
+      async () => ({
+        kind: "decision",
+        action: "defer",
+        quantity: 0,
+        reason: "订单增长预期未变",
+      }),
+      current,
+    );
+    const detail = JSON.stringify({ events: [{ category: "财报与指引", evidence: official }] });
+    const eventId = ledger.eventReview(previous.decisionId!, day, detail, request.snapshot)!;
+    const calls: string[] = [];
+    const assess = createAssess(root, async (stage, prompt) => {
+      calls.push(stage);
+      if (stage === "planner")
+        return { report: JSON.stringify({ reason: "核对价格变化", jobs: [{ expert: "technical", purpose: "核查价格和基准" }] }) };
+      if (stage === "draft") {
+        expect(prompt).toContain("订单增长预期未变");
+        expect(prompt).toContain(quote);
+        return { report: JSON.stringify(update) };
+      }
+      return { report: "调查结果供复核。" };
+    });
+    await ledger.resume(eventId, assess, current);
+    expect(calls).toEqual(["planner", "technical", "news", "fundamental", "draft"]);
+    const board = readBoard(path);
+    const run = board.cases[0].runs[0];
+    expect(run.update).toEqual(update);
+    expect(board.cases[0].currentDecisionId).toBe(previous.decisionId);
+    expect(run.decisionId).toBeNull();
+    const speech = reviewSpeech("XYZ", run);
+    expect(speech.brief).toContain("削弱");
+    expect(speech.brief).toContain("原决议保留");
+    expect(speech.full).toContain(update.counter);
+    expect(speech.full).toContain(update.next);
+    const standalone = reviewSpeech("XYZ", { ...run, workflow: "research-watch@1", baseDecisionId: null }, board.cases[0].runs[1]);
+    expect(standalone.brief).not.toMatch(/原决议|上次/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("scheduled review uses the frozen check, never requires news for a cash flow check and stays research-only", async () => {
+  const research = { due: true, thesis: "订单增长", counter: "回款变慢", next: "核实现金流" };
+  const review = { intraday: false, alert: true, context: JSON.stringify({ events: [], research }) } as const;
+  const calls: string[] = [];
+  const assess = createAssess(".", async (stage, prompt) => {
+    calls.push(stage);
+    if (stage === "draft") {
+      for (const fact of [research.thesis, research.counter, research.next]) expect(prompt).toContain(fact);
+      return { report: JSON.stringify(update) };
+    }
+    return { report: quote };
+  });
+  const outcome = await assess({ ...request, review }, (_, work) => work(), "");
+  expect(calls).toEqual(["planner", "fundamental", "draft"]);
+  expect(outcome).toMatchObject({ kind: "no_proposal", update: { impact: "证据不足", next: research.next } });
+  expect(outcome.missing).not.toContain("原决议");
+});
+
+test("scheduled impact requires the dated quote from a successful data result, not a call or an opinion", async () => {
+  const context = JSON.stringify({ events: [], research: { due: true, next: "核实现金流", thesis: "回款改善" } });
+  const data = "2026-07-01 自由现金流下降 20%";
+  const pm = { ...update, change: "现金流较原预期弱。", evidence: "公司财报显示〔" + data + "〕。" };
+  for (const isError of [true, false]) {
+    const assess = createAssess(".", async (stage) => {
+      if (stage === "draft") return { report: JSON.stringify(pm) };
+      const result = { content: [{ type: "text", text: data }] };
+      return {
+        report: "〔" + data + "〕",
+        stdout: JSON.stringify({ type: "tool_execution_end", toolName: "fa_financials", isError, result }),
+      };
+    });
+    const outcome = await assess({ ...request, review: { intraday: false, alert: true, context } }, (_, work) => work(), "");
+    expect(outcome).toMatchObject({ kind: "no_proposal", update: { impact: isError ? "证据不足" : "削弱" } });
+  }
+});
+
+test("headlines, indexes, fabricated quotes or prose cannot change the thesis", () => {
+  for (const evidence of ["仅新闻标题 · " + quote, "官方索引 · " + quote, official.replace("下调", "维持")]) {
+    const detail = JSON.stringify({ events: [{ category: "听证与作证", evidence, title: quote }, { category: "出口管制" }] });
+    const focus = watchFocus(detail);
+    expect(focus.jobs.map((j) => j.expert)).toEqual(["news", "fundamental", "macro", "sentiment"]);
+    for (const reply of [JSON.stringify(update), "建议买入", JSON.stringify({ ...update, impact: "批准" })]) {
+      const result = watchUpdate(focus, reply, []);
+      expect(result.impact).toBe("证据不足");
+      expect(JSON.stringify(result)).not.toMatch(/买入|批准|下调/);
+    }
+  }
+});

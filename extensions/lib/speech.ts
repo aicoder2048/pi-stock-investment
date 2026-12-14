@@ -134,6 +134,17 @@ const fields = {
 export function reviewSpeech(symbol: string, run: BoardRun, previous?: BoardRun): VoiceItem {
   const action = decision(run);
   const prior = decision(previous);
+  if (!action && run.update && run.state === "done") {
+    const { impact, change, next, evidence, counter } = run.update;
+    const headline = `${symbol}研究复核。对原判断的影响，${impact}。${run.baseDecisionId ? "原决议保留" : "未形成新决议"}。`;
+    const lines: Line[] = [["", change], ["下一步，", next]];
+    return {
+      kind: "research",
+      changed: impact !== "证据不足",
+      brief: paragraph(headline, lines, 155),
+      full: paragraph(headline, [["", change], ["依据，", evidence], ["反证与缺口，", counter], ["下一步，", next]], 800),
+    };
+  }
   if (!action) {
     const headline = run.workflow === "event-watch@1" ? `${symbol}事件复核，原决议保留。` : `${symbol}研究简报，本次未形成新决议。`;
     const summary = run.missing

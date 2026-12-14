@@ -5,7 +5,8 @@ import { attribute, type Attribution } from "./attribution";
 import type { ComponentResult } from "./backtest";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import type { Submission } from "./contracts";
+import type { Submission, WatchUpdate } from "./contracts";
+import { readUpdate } from "./watch-update";
 
 export interface Board {
   briefs?: Brief[];
@@ -63,6 +64,7 @@ export interface BoardCase {
 }
 
 export interface BoardRun {
+  update?: WatchUpdate;
   planning?: Pick<import("./planner").ResearchPlan, "source" | "reason">;
   roster?: { expert: string; purpose: string }[];
   draftSide: Submission["direction"];
@@ -156,7 +158,7 @@ function readCases(db: Database, now: number): BoardCase[] {
   const decisions = new Map<string, BoardCase>();
   const rows = db
     .query<
-      Omit<BoardRun, "steps" | "backtest" | "supersededEarnings"> & { superseded: number; caseId: string; receipt: string | null },
+      Omit<BoardRun, "steps" | "backtest" | "supersededEarnings"> & { superseded: number; caseId: string; receipt: string | null; watchUpdate: string | null },
       [number]
     >(
       `
@@ -172,6 +174,7 @@ function readCases(db: Database, now: number): BoardCase[] {
       CASE WHEN r.workflow='legacy@1' THEN '旧台账迁入，沿用原有复查条件。未生成新的投资判断。' ELSE json_extract(d.body,'$.reason') END AS reason,
       json_extract(d.body,'$.risk.verdict') AS risk, json_extract(d.body,'$.redteam.verdict') AS redteam,
       json_extract(d.body,'$.redTeamResponse') AS redTeamResponse, json_extract(r.result,'$.missing') AS missing,
+      json_extract(r.result,'$.update') AS watchUpdate,
       CASE WHEN r.error IS NULL THEN NULL WHEN r.error='Earnings superseded' THEN '财报已更正，请按最新披露重新复评' WHEN r.state='stale' THEN '证据已改变或过期'
         WHEN r.state='waiting_human' THEN '基准决议已改变'
         WHEN r.error LIKE '%budget exhausted%' THEN '运行预算已耗尽'
@@ -179,8 +182,9 @@ function readCases(db: Database, now: number): BoardCase[] {
     FROM runs r JOIN cases c USING(caseId) LEFT JOIN decisions d USING(runId) ORDER BY r.rowid DESC`,
     )
     .all(now);
-  for (const { caseId, receipt, superseded, ...row } of rows) {
+  for (const { caseId, receipt, superseded, watchUpdate, ...row } of rows) {
     const run: BoardRun = { ...row, supersededEarnings: !!superseded, backtest: receipt ? JSON.parse(receipt) : null, steps: [] };
+    if (watchUpdate && run.state === "done" && !run.decisionId) run.update = readUpdate(watchUpdate);
     const c = cases.get(caseId)!;
     c.runs.push(run);
     if (run.decisionId) decisions.set(run.decisionId, c);

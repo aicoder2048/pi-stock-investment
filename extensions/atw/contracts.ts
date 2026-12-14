@@ -27,8 +27,15 @@ export interface Market {
   closes: Record<string, Record<string, number>>; // symbol -> day -> close
   revision: string;
 }
+export interface WatchUpdate {
+  change: string;
+  impact: string;
+  evidence: string;
+  counter: string;
+  next: string;
+}
 export type Outcome =
-  | { kind: "no_proposal"; missing: string }
+  | { kind: "no_proposal"; missing: string; update?: WatchUpdate }
   | {
       kind: "decision";
       action: "approve" | "defer" | "reject";
