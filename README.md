@@ -29,6 +29,8 @@ AI 研究经理按问题和证据选择专家，投资经理解释取舍。Skill
 
 ## 安装
 
+已有独立运行目录时，按[版本发布和更新指南](docs/atw-release.md)同步指定版本。
+
 | 需要 | 安装 | 说明 |
 |---|---|---|
 | [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) | `npm i -g @earendil-works/pi-coding-agent` | 运行投委会的 agent 框架 |
