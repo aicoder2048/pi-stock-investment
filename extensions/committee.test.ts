@@ -298,6 +298,8 @@ describe("Pi expert grid", () => {
     expect(grid.welcome).toContain("/atw:experts-grid");
     for (const [width, rows] of [[40, 24], [80, 24], [115, 42], [160, 48]]) {
       const text = grid.render(width, rows);
+      expect(text.split("\n")[0]).toContain("/atw:dashboard");
+      if (width >= 80) expect(text.split("\n")[0]).toContain("atw:trader-mode 已加载");
       for (const name of ["自主研究", "投资组合经理", "PM", "研究经理", "RM", "质检", "待规则", "待方案",
         ...Object.values(EXPERTS).map(e => e.name)]) expect(text).toContain(name);
       if (rows > 24) {
@@ -319,6 +321,7 @@ describe("Pi expert grid", () => {
     grid.setPhase({ stage: "blocked", symbol: "TSLA" });
     expect(grid.render(80)).toContain("TSLA 暂不能送审  /atw:dashboard 查看证据缺口与分歧");
     expect(grid.render(40)).toContain("/atw:dashboard");
+    expect(grid.render(160).match(/\/atw:dashboard/g)).toHaveLength(1);
     expect(grid.render()).not.toContain("/atw:review");
   });
 
@@ -337,6 +340,7 @@ describe("Pi expert grid", () => {
       await grid.event("agent_end");
       grid.setPhase({ stage: "ready", symbol: "NVDA", id: "test" });
       expect(grid.render()).toContain("/atw:review NVDA");
+      expect(grid.render(115)).toContain("/atw:dashboard");
       expect(grid.render()).toContain("已答复");
       expect(grid.render()).toContain("已交报告");
     } finally {
@@ -361,6 +365,7 @@ describe("Pi expert grid", () => {
       grid.setPhase({ stage: "assessing", symbol: "NVDA", startedAt: progress.startedAt, progress });
       const text = grid.render(115, 42);
       expect(text).toContain("等待较久");
+      expect(text).not.toContain("/atw:dashboard");
       expect(text).toMatch(/风险经理.*分析中/);
       expect(text).toContain("1/1");
       expect(text).not.toContain("fa_overview");
@@ -370,10 +375,12 @@ describe("Pi expert grid", () => {
       await grid.run("2");
       grid.setPhase({ stage: "failed", symbol: "NVDA", progress, endedAt: now });
       expect(grid.render()).toMatch(/风险经理.*失败/);
+      expect(grid.render()).toContain("/atw:dashboard");
       expect(grid.render()).not.toContain("分析中");
       grid.setPhase({ stage: "finished", symbol: "NVDA", result: "research",
         progress: { startedAt: now, portfolio: false, jobs: [], steps: [] }, endedAt: now });
       expect(grid.render()).toContain("未形成决议");
+      expect(grid.render(115)).toContain("/atw:dashboard");
       expect(grid.render()).not.toMatch(/待规则|待方案|已交报告/);
       expect((await grid.run("", "atw:experts")).text).toContain("未执行");
     } finally {

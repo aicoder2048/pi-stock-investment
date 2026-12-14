@@ -484,8 +484,17 @@ export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (ses
       return {
         render(width: number) {
           const phase = getPhase(key);
+          let title = `ATW · ${phaseLabel(phase)}`;
+          if (phase.stage !== "blocked" && phase.stage !== "assessing") {
+            const hints = [" · /atw:dashboard", " 打开研究看板"];
+            if (phase.stage === "research") hints.push(" · atw:trader-mode 已加载");
+            for (const hint of hints) {
+              if (visibleWidth(title + hint) > width) break;
+              title += hint;
+            }
+          }
           return [
-            truncateToWidth(theme.fg("accent", `ATW · ${phaseLabel(phase)}`), width),
+            truncateToWidth(theme.fg("accent", title), width),
             ...renderBoard(visibleMembers(members, phase), width, theme, { layout, rows: t.terminal?.rows }),
           ];
         },
