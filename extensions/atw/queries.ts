@@ -1,3 +1,4 @@
+import { readEventWatch } from "./event-watch";
 import type { Brief } from "./ask";
 import { classifyResponse } from "./response";
 import { attribute, type Attribution } from "./attribution";
@@ -8,6 +9,7 @@ import type { Submission } from "./contracts";
 
 export interface Board {
   briefs?: Brief[];
+  events?: ReturnType<typeof readEventWatch>;
   cases: BoardCase[];
   research: Research[];
   error?: string;
@@ -281,6 +283,8 @@ export function readBoard(path: string): Board {
             .all()
             .map((r) => JSON.parse(r.body));
         }
+        const events = readEventWatch(db);
+        if (events.checks.length || events.items.length) board.events = events;
         return board;
       })
       .deferred();

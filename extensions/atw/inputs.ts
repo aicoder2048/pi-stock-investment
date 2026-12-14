@@ -95,6 +95,8 @@ export function runtimeHash() {
     "extensions/bt-equity.ts",
     "extensions/atw/ledger.ts",
     "extensions/atw/intraday.ts",
+    "extensions/atw/event-feed.ts",
+    "extensions/atw/event-watch.ts",
     "extensions/market-hours.ts",
     "extensions/atw/methods.ts",
     "extensions/atw/inputs.ts",

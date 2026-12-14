@@ -96,6 +96,13 @@ export async function scanEvents(root: string, apply: boolean, now = Date.now(),
 
   return db
     .transaction(() => {
+      db.run(
+        `UPDATE runs SET state='stale', error='事件复核资料已过期', leaseUntil=NULL
+         WHERE workflow='event-watch@1' AND (state IN ('queued','retry_due') OR (state='running' AND leaseUntil<=?))
+           AND (json_extract(snapshot,'$.validUntil')<=? OR json_extract(snapshot,'$.day')<?
+             OR runId IN (SELECT runId FROM event_reviews WHERE day<?))`,
+        [now, at, closed, day],
+      );
       const current = active(db, day);
       for (const symbol of symbols) {
         const watch = current.get(symbol);

@@ -194,12 +194,15 @@ just atw review ollama NVDA
 ```sh
 just schedule status          # 查看定时任务
 just atw intraday             # 只预览。休市时跳过
+just atw events               # 联网预览有监控条件的股票的重大事件，不调用模型
 just atw after-close          # 只预览盘后命中与到期评分
 just dashboard                # 打开统一工作台，必要时刷新事件日历
 just atw dashboard --open     # 用本地数据生成并打开同一个工作台
 ```
 
 新安装用 `just schedule install` 在当前项目目录启用。只在一个目录安装。定时任务默认遇到复评会调用 Pi，可能计费。`ATW_WATCH=ledger` 只记录命中、提醒与待办，`COMMITTEE_WATCH=off` 暂停定时值守。手动命令需加 `--apply` 才保存，加 `--apply --resume` 才调用模型。盘中报价可能延迟。没有有效持仓时只交付研究意见。
+
+[重大事件监控](docs/atw-cli.md#跟踪重大事件)默认关闭。设置 `ATW_EVENTS=notify` 后，盘中和盘后任务会向 Google News 和 Yahoo Finance 查询受监控标的，记录并提醒新的英文新闻线索。设置 `ATW_EVENTS=resume` 可调用模型核查，可能计费。每个标的每天最多创建一次事件复核。复核保留原决议和价格条件。
 
 要停止跟踪单个议题，先用 `just atw list` 找到编号，再用 `just atw close CASE_ID`。历史决议和评分保留。要看任务日志，打开 `logs/schedule/`。原来的 `journal/` 仅用于历史查阅与一次性导入。
 

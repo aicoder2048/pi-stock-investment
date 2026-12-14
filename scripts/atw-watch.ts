@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterClose, closeSnapshot } from "../extensions/atw/after-close";
+import { scanEvents } from "../extensions/atw/event-watch";
+import { eventMode } from "../extensions/atw/event-policy";
 import { intraday } from "../extensions/atw/intraday";
 import { Ledger } from "../extensions/atw/ledger";
 import { currentSnapshot } from "../extensions/atw/inputs";
@@ -40,9 +42,11 @@ async function resumeWatch(ledger: Ledger, root: string, path: string, id: strin
         run.state +
           " " +
           (run.error ?? "") +
-          (run.workflow === "intraday@1"
-            ? " 请检查盘中报价与收盘核查记录。"
-            : " 请核查资料后用 just atw refresh " + id + " SNAPSHOT 重建快照。"),
+          (run.workflow === "event-watch@1"
+            ? " 请核对工作台中的事件与原决议，必要时发起新研究。"
+            : run.workflow === "intraday@1"
+              ? " 请检查盘中报价与收盘核查记录。"
+              : " 请核查资料后用 just atw refresh " + id + " SNAPSHOT 重建快照。"),
       );
     const request = ledger.show(run.caseId).input;
     if (run.workflow === "intraday@1") request.review = { intraday: true };
@@ -52,15 +56,22 @@ async function resumeWatch(ledger: Ledger, root: string, path: string, id: strin
   throw Error("核查期间资料持续变化，请检查运行 " + id);
 }
 
-export async function runWatch(root: string, session: Session, apply: boolean, resume: boolean) {
+export async function runWatch(root: string, session: Session | "events", apply: boolean, resume: boolean) {
   const path = join(root, ".atw-review", "ledger.sqlite");
-  const result = session === "intraday" ? await intraday(root, apply) : await afterClose(root, apply);
+  const scan = { events: scanEvents, intraday, "after-close": afterClose }[session];
+  const result = await scan(root, apply);
   const errors = "errors" in result ? [...result.errors] : [];
   if (apply && "alerts" in result && result.alerts.length) {
     const alerts = result.alerts.map((a) => a.detail);
     notify(alerts.join("；"));
-    const title = "盘中提醒，" + alerts.length + " 项条件触发。";
-    await announceVoice({ kind: "alert", brief: title + alerts[0], full: title + alerts.slice(0, 5).join("。") });
+    if (session === "events") {
+      const symbols = [...new Set(result.alerts.map((a) => a.symbol))];
+      const text = symbols.join("，") + " 发现新的重大事件线索，尚待核实。详情见持续监控。";
+      await announceVoice({ kind: "alert", brief: text, full: text });
+    } else {
+      const title = "盘中提醒，" + alerts.length + " 项条件触发。";
+      await announceVoice({ kind: "alert", brief: title + alerts[0], full: title + alerts.slice(0, 5).join("。") });
+    }
   }
   if (apply && existsSync(path) && (!("open" in result) || result.open)) {
     const ledger = new Ledger(path);
@@ -74,6 +85,7 @@ export async function runWatch(root: string, session: Session, apply: boolean, r
           .all(result.day, Date.now())
           .map((r) => r.runId);
       }
+      if (resume && result.resumeRunIds.length) writeBoard(root);
       if (resume)
         for (const id of result.resumeRunIds) {
           try {
@@ -92,7 +104,7 @@ export async function runWatch(root: string, session: Session, apply: boolean, r
   return errors.length ? 1 : 0;
 }
 
-export async function scheduledWatch(session: Session, args: string[] = []) {
+export async function scheduledWatch(session: Session, args: string[] = [], root = ROOT) {
   if (process.env.COMMITTEE_WATCH === "off") {
     console.log("已暂停 ATW 定时检查。");
     return 0;
@@ -102,7 +114,19 @@ export async function scheduledWatch(session: Session, args: string[] = []) {
     console.error("ATW_WATCH 仅支持 ledger 或 resume。预览请用 --dry-run。");
     return 1;
   }
-  return runWatch(ROOT, session, !args.length, mode === "resume");
+  const events = eventMode();
+  const apply = !args.length;
+  const priceCode = await runWatch(root, session, apply, mode === "resume").catch((error) => {
+    console.error("行情监控未完成", error);
+    return 1;
+  });
+  if (events === "off") return priceCode;
+  if (events === "invalid") {
+    console.error("ATW_EVENTS 仅支持 off、notify 或 resume。已跳过事件监控。");
+    return 1;
+  }
+  const eventCode = await runWatch(root, "events", apply, events === "resume");
+  return priceCode || eventCode;
 }
 
 if (import.meta.main) {

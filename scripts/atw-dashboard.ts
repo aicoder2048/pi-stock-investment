@@ -1,4 +1,5 @@
 import { briefId } from "../extensions/atw/handoff";
+import { eventMode } from "../extensions/atw/event-policy";
 import { governance } from "../extensions/atw/disclosures";
 import { renderOpinion } from "./atw-markdown";
 import type { Brief } from "../extensions/atw/ask";
@@ -73,9 +74,13 @@ const todo = (c: BoardCase) =>
   c.runs.some(
     (r) =>
       (attention(r) && !c.runs.some((child) => child.parentRunId === r.id)) ||
-      (r.missing && r.baseDecisionId && r.baseDecisionId === c.currentDecisionId),
+      (r.workflow !== "event-watch@1" && r.missing && r.baseDecisionId && r.baseDecisionId === c.currentDecisionId),
   );
-const result = (r: BoardRun) => (r.workflow === "legacy@1" ? "旧台账迁入" : r.missing ? "无方案" : label(r.action ?? r.state));
+function result(r: BoardRun) {
+  if (r.workflow === "legacy@1") return "旧台账迁入";
+  if (r.workflow === "event-watch@1") return r.state === "done" ? "事件已复核" : "事件核查 · " + label(r.state);
+  return r.missing ? "无方案" : label(r.action ?? r.state);
+}
 
 function researchRows(rows: Research[], indexed = false) {
   return rows
@@ -157,13 +162,14 @@ function runView(r: BoardRun, c: BoardCase, validation: boolean) {
     ? ""
     : ["queued", "retry_due"].includes(r.state)
       ? "resume"
-      : ["stale", "failed"].includes(r.state)
+      : ["stale", "failed"].includes(r.state) && !["event-watch@1", "intraday@1"].includes(r.workflow)
         ? "refresh"
         : "";
   return `<section class="run" id="run-${esc(r.id)}">
   <div class="line"><h3>${r.workflow === "legacy@1" ? "历史记录" : r.workflow === "earnings-event@1" ? "财报事件复评" : r.baseDecisionId ? "复评" : "初评"} · ${result(r)}${r.action === "approve" ? " " + esc(r.quantity) + " 股" : ""}</h3>
   ${current && r.workflow !== "legacy@1" ? `<span class="tag">当前决议</span>` : ""}<small>${stamp(r.created)}</small></div>
   <small>${esc(r.day)} 收盘 ${esc(price(r.close))}${r.workflow === "legacy@1" ? "" : " · " + esc(r.model)}${r.baseDecisionId ? " · 基于 " + short(r.baseDecisionId) : ""}</small>
+  ${r.workflow === "event-watch@1" ? '<p>仅核查新线索，保留原决议和监控条件。<a href="#event-watch">查看事件来源 ›</a></p>' : ""}
   ${steps ? `<ol>${steps}</ol>` : ""}
   ${c.briefId ? `<small>关联简报 · ${esc(c.briefId)}</small>`:""}
   ${r.planning ? `<p><b>${r.planning.source==="ai"?"AI 研究经理选人":"规则回退"}</b> · ${esc(r.planning.reason)}</p>`:""}
@@ -316,6 +322,13 @@ function judgment(b: Brief, link: (n: number) => string) {
     <div class="weights">${weights}</div></details>`;
 }
 
+function headlineLink(title: string, link: string) {
+  const url = URL.parse(link);
+  return url?.protocol === "https:" && !url.username && !url.password && !url.port
+    ? `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(title)} · ${esc(url.hostname)} ↗</a>`
+    : esc(title);
+}
+
 function filingTitle(title: string, url: string) {
   const source = URL.parse(url);
   const official =
@@ -359,11 +372,7 @@ function hostSources(b: Brief, id: (n: number) => string) {
   const rows = sources
     .sort((a, b) => a.item.published.localeCompare(b.item.published))
     .map(({ item, ref }) => {
-      const url = URL.parse(item.url);
-      const title =
-        url?.protocol === "https:" && !url.username && !url.password && !url.port
-          ? `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(item.title)} · ${esc(url.hostname)} ↗</a>`
-          : esc(item.title);
+      const title = headlineLink(item.title, item.url);
       const occurred =
         item.occurred && item.occurred !== item.published
           ? `<small>发生于 ${esc(item.occurred)}　${comparison(item.occurred)}</small>`
@@ -551,6 +560,27 @@ ol{display:flex;gap:8px 16px;flex-wrap:wrap;padding:0;list-style:none;font-size:
 
 type TimelineItem = { at: string; title: string; detail: string; target: string };
 
+function eventPanel(board: Board) {
+  const mode = eventMode();
+  const names = { off: "自动检查已关闭", invalid: "配置有误，已暂停", notify: "记录并提醒", resume: "自动复核" };
+  const { checks, items } = board.events ?? { checks: [], items: [] };
+  const states = new Map(board.cases.flatMap(c => c.runs.map(r => [r.id, r.state] as const)));
+  const log = checks.map(c => `<p>${esc(c.symbol)} · ${stamp(c.at)} · ${c.errors.length
+    ? `<span class="warn">${esc(c.errors.join("，"))}</span>` : "已检查"}</p>`);
+  const rows = items.map((e,i) => {
+    const state = e.runId && states.get(e.runId);
+    const link = state ? `<a href="#run-${esc(e.runId)}">复核${label(state)} ›</a>` : "仅记录，未关联复核";
+    return `<div class="rule" id="event-${i}"><b>${esc(e.symbol)} · ${esc(e.category)}</b>　${link}
+      <div>${headlineLink(e.title, e.url)}</div><small>${esc(e.source)} · 发布 ${stamp(e.published)} · 发现 ${stamp(e.detected)}</small></div>`;
+  });
+  return `<section class="study" id="event-watch"><div class="line"><h3>重大事件</h3><small>${names[mode]}</small></div>
+    <p class="muted">只跟踪有生效条件的标的。新闻标题是待核实线索，不能据此判定涨跌原因。</p>
+    ${mode === "off" ? '<p>在终端运行 <kbd>just atw events</kbd> 可联网预览一次，不保存、不调用模型。</p>' : ""}
+    ${log.length ? `<details><summary>各标的最近检查 · ${checks.length} 只</summary>${log.join("")}</details>` : '<p>尚无已保存的检查记录。</p>'}
+    ${rows.length ? `<h4>最近线索 · ${rows.length} 条</h4>${rows.join("")}` : ""}
+    </section>`;
+}
+
 function overview(board: Board, status: Status, pending: number) {
   const history = new Map<string, TimelineItem[]>();
   function add(symbol: string, at: string, title: string, detail: string, target: string) {
@@ -564,6 +594,13 @@ function overview(board: Board, status: Status, pending: number) {
     priorities.push(`<a href="#${esc(target)}"><b>${esc(title)}</b><span>${esc(reason)}</span><i>›</i></a>`);
   }
   for (const issue of status.problems) priority("monitor", "后台任务", issue);
+  const failed = board.events?.checks.filter(c => c.errors.length && status.open.some(w => w.symbol === c.symbol)) ?? [];
+  if (failed.length) priority("event-watch", "事件检查不完整", failed.map(c => c.symbol).join("、") + " · 查看来源和原因");
+  board.events?.items.forEach((e, i) => {
+    add(e.symbol, e.detected, "线索 · " + e.category, e.title, "event-" + i);
+    if (i < 3 && !e.runId && Date.parse(status.generated) - Date.parse(e.detected) <= 86400000)
+      priority("event-" + i, e.symbol + " · 待核实线索", e.title);
+  });
   for (const c of board.cases) {
     const target = "case-" + c.id;
     if (c.closedAt) add(c.symbol, c.closedAt, "议题已关闭", c.question, target);
@@ -573,8 +610,11 @@ function overview(board: Board, status: Status, pending: number) {
       add(c.symbol, r.decidedAt ?? r.created, stage + " · " + result(r), excerpt(r.missing ?? r.reason ?? c.question), "run-" + r.id);
     }
     const latest = c.runs[0];
-    if (!c.closedAt && latest?.missing) noProposal.add(c.symbol);
-    if (!c.closedAt && latest && (todo(c) || latest.missing))
+    const noPlan = latest?.missing && latest.workflow !== "event-watch@1";
+    if (!c.closedAt && noPlan) noProposal.add(c.symbol);
+    if (latest?.workflow === "event-watch@1" && latest.state === "done" && Date.parse(status.generated) - Date.parse(latest.created) <= 86400000)
+      priority("run-" + latest.id, c.symbol + " · 事件已复核", excerpt(latest.missing ?? ""));
+    else if (!c.closedAt && latest && (todo(c) || noPlan))
       priority("run-" + latest.id, c.symbol + " · " + result(latest), excerpt(latest.missing || latest.error || c.question));
     for (const h of c.hits) add(c.symbol, h.detected, "触发复查", h.day + (h.close === null ? "" : " · 收盘 " + price(h.close)), target);
     for (const r of c.responses) add(c.symbol, r.created, "个人回应", label(r.choice), target);
@@ -621,7 +661,7 @@ function overview(board: Board, status: Status, pending: number) {
       ${agendaRows.join("") || '<p class="muted">未来一周暂无排期。</p>'}
     </section>
   </div>
-  <div class="line history-title"><h3>按标的追踪</h3><small>展开查看研究、决议与复评 · 简报仅含最近 20 份</small></div>
+  <div class="line history-title"><h3>按标的追踪</h3><a href="#event-watch">重大事件 ›</a><small>展开查看研究、决议与复评 · 简报仅含最近 20 份</small></div>
   ${lines.join("") || '<a href="#research">还没有记录，去研究中心发起委托 ›</a>'}`;
 }
 
@@ -792,7 +832,7 @@ function panels(board: Board, validation: boolean, alternate: boolean, status?: 
     ${researchRows(board.research, true) || '<div class="empty">尚无研究记录。运行 just atw methods 查看可用方法。</div>'}`;
   sections.push({ id: "research", name: "研究中心", body: research });
   if (status && !validation) {
-    sections.push({ id: "monitor", name: "持续监控", body: renderHtml(status) });
+    sections.push({ id: "monitor", name: "持续监控", body: renderHtml(status) + eventPanel(board) });
   }
   sections.push({ id: "committee", name: "投委会", body: committee(board, validation, alternate) });
   const review = attributionOverview(report, validation) || '<div class="empty">暂无可归因的评分。决议到达评分窗口后，可在这里对照市场和个股表现。</div>';

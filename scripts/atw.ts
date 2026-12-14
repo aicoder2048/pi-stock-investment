@@ -25,6 +25,7 @@ just atw review NVDA --brief 简报编号 [--follow]  有决议后第 5、20 个
 just atw review [openai|ollama|deepseek] NVDA [AAPL…] [-q "问题"] [--context "背景"]
 just atw review NVDA --intraday --context "盘中报价与时间"
 just atw import-journal [--apply]  校验旧决议并迁入本机，默认预览
+just atw events [--apply [--resume]]  联网查重大事件，默认预览。--apply 记录并提醒，--resume 调用模型核查
 just atw intraday [--apply [--resume]]  盘中提醒与紧急核查，默认预览
 just atw after-close [--apply [--resume]]  默认只读。--apply 保存，--resume 调用模型复评
 just atw replay-journal [旧项目目录]  只读核对台账与本地日线
@@ -95,7 +96,7 @@ export async function runAtw(args: string[], root: string): Promise<number> {
       if (!result.dryRun) writeBoard(root);
       return print(result);
     }
-    if (command === "after-close" || command === "intraday") {
+    if (command === "after-close" || command === "intraday" || command === "events") {
       const apply = id === "--apply";
       if (
         args.length !== 1 &&

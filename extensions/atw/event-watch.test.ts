@@ -102,6 +102,7 @@ test("event preview leaves a pre-migration database unchanged; only fresh HTTPS 
   db.run("UPDATE runs SET state='retry_due' WHERE runId=?", [id]);
   expect((await scan([])).resumeRunIds).toEqual([id]);
   expect((await scan([], true, now + 4 * 3600000)).resumeRunIds).toEqual([]);
+  expect(db.query("SELECT state FROM runs WHERE runId=?").get(id)).toEqual({ state: "stale" });
 });
 
 test("feed and market failures remain visible, then saved leads retry without alerting twice", async () => {

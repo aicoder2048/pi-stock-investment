@@ -135,7 +135,7 @@ export function reviewSpeech(symbol: string, run: BoardRun, previous?: BoardRun)
   const action = decision(run);
   const prior = decision(previous);
   if (!action) {
-    const headline = `${symbol}研究简报，本次未形成新决议。`;
+    const headline = run.workflow === "event-watch@1" ? `${symbol}事件复核，原决议保留。` : `${symbol}研究简报，本次未形成新决议。`;
     const summary = run.missing
       ?.replace(/^[ \t]*#{1,6}[ \t]+[^：:\n]+$/gm, "")
       .replace(/^[ \t*]*(?:研究截止|数据截止|报告日期|最新收盘)[：:].*$/gm, "");

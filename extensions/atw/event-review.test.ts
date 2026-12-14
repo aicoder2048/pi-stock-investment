@@ -9,17 +9,24 @@ const snapshot: Snapshot = {
   day: "2026-07-02",
   asOf: new Date(now).toISOString(),
   validUntil: new Date(now + 3600_000).toISOString(),
-  close: 100, benchmarkClose: 300,
+  close: 100,
+  benchmarkClose: 300,
   portfolioHash: "b".repeat(64),
   policy: { currency: "USD", maxRisk: 60, sides: ["long"] },
 };
 const detail = "XYZ 国会听证报道（待核实）";
 const current = (s: Submission) => s.snapshot;
-const decision = async () => ({ kind: "decision", action: "defer", quantity: 0, reason: "继续观察" } as const);
+const decision = async () => ({ kind: "decision", action: "defer", quantity: 0, reason: "继续观察" }) as const;
 async function watch(ledger: Ledger, requestId = "watch", expires = day) {
   const { caseId, runId } = ledger.submit({
-    requestId, symbol: "XYZ", benchmark: "SPY", model: "test/model", question: "原假设还成立吗？",
-    direction: null, rules: [{ below: 95, expires }], snapshot,
+    requestId,
+    symbol: "XYZ",
+    benchmark: "SPY",
+    model: "test/model",
+    question: "原假设还成立吗？",
+    direction: null,
+    rules: [{ below: 95, expires }],
+    snapshot,
   });
   const { decisionId } = await ledger.resume(runId, decision, current);
   return { caseId, id: decisionId! };
@@ -64,7 +71,7 @@ test("event evidence cannot be detached, edited, or used to publish a replacemen
   db.run("UPDATE event_reviews SET detail='other'");
   await expect(ledger.resume(run, decision, current)).rejects.toThrow("fingerprint");
   db.run("UPDATE event_reviews SET detail=?", [detail]);
-  expect((await ledger.resume(run, decision, () => ({ ...snapshot, close: 91 })))).toMatchObject({state: "stale", replacementRunId: null});
+  expect(await ledger.resume(run, decision, () => ({ ...snapshot, close: 91 }))).toMatchObject({ state: "stale", replacementRunId: null });
   expect(() => ledger.refresh(run, snapshot)).toThrow("事件");
 });
 
@@ -74,8 +81,7 @@ test("only current, open and armed watches can request a review with a fresh mar
   const expired = await watch(ledger, "expired", "2026-07-05");
   const closed = await watch(ledger, "closed");
   ledger.close(closed.caseId);
-  for (const { id } of [expired, closed])
-    expect(() => ledger.eventReview(id, day, detail, snapshot)).toThrow("监控");
+  for (const { id } of [expired, closed]) expect(() => ledger.eventReview(id, day, detail, snapshot)).toThrow("监控");
   const { id } = await watch(ledger);
   expect(() => ledger.eventReview(id, "2026-07-07", detail, snapshot)).toThrow();
   expect(() => ledger.eventReview(id, day, detail, { ...snapshot, day: "2026-07-01" })).toThrow();
