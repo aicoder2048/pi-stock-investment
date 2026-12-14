@@ -113,8 +113,10 @@ export default function voiceExtension(pi: ExtensionAPI, makePlayer = createPlay
   let ui: ExtensionContext["ui"] | undefined;
   let latest: VoiceItem | undefined;
   let pending: VoiceItem | undefined;
-  let answering = false;
-  const player = makePlayer(message => ui?.notify(message, "warning"));
+  let turn: "idle" | "answering" | "research" = "idle";
+  const player = makePlayer(message => ui?.notify(
+    engine === "edge" ? message + " 可用 /atw:voice local 切回 Mac 本地语音。" : message, "warning",
+  ));
   const play = (item: VoiceItem) => {
     const text = selectSpeech(item, mode);
     if (text) void player.play(text, engine);
@@ -123,7 +125,7 @@ export default function voiceExtension(pi: ExtensionAPI, makePlayer = createPlay
   function reset() {
     player.stop();
     latest = pending = ui = session = undefined;
-    answering = false;
+    turn = "idle";
   }
   pi.on("session_start", async (_event, ctx) => {
     reset();
@@ -137,21 +139,28 @@ export default function voiceExtension(pi: ExtensionAPI, makePlayer = createPlay
     if (process.platform === "darwin") ui.notify("语音 · " + setting + " · /atw:voice status", "info");
   });
   pi.on("session_shutdown", async () => reset());
-  pi.on("agent_start", async () => {
+  pi.on("agent_start", async (_event, ctx) => {
+    if (!ui || ctx.sessionManager.getSessionId() !== session) return;
     player.stop();
     pending = undefined;
-    answering = true;
+    turn = "answering";
+  });
+  pi.on("tool_execution_start", async (event, ctx) => {
+    if (event.toolName === "atw_context" && turn !== "idle" && ctx.sessionManager.getSessionId() === session) turn = "research";
   });
   pi.events?.on(voiceEvent, (data) => {
     const { sessionId, item } = data as VoiceEvent;
     if (!ui || sessionId !== session) return;
     latest = item;
-    if (answering) pending = item;
+    if (turn !== "idle") pending = item;
     else play(item);
   });
   pi.on("agent_end", async (event, ctx) => {
     if (!ui || ctx.sessionManager.getSessionId() !== session) return;
-    answering = false;
+    if (turn === "research" && !pending && (mode === "brief" || mode === "full")) {
+      ui.notify("本轮没有保存简报，未播报。/atw:voice test 可试听。", "info");
+    }
+    turn = "idle";
     const item = pending;
     pending = undefined;
     const answer = finalAnswer(event.messages);
@@ -163,14 +172,21 @@ export default function voiceExtension(pi: ExtensionAPI, makePlayer = createPlay
     }
   });
 
-  const usage = "/atw:voice brief | full | decision | changes | all | off | replay | local | edge | status";
+  const usage = "/atw:voice brief | full | decision | changes | all | off | test | replay | local | edge | status";
   registerAtwCommand(pi, "voice", {
     description: "语音简报 · " + usage,
-    getArgumentCompletions: completeArgs([...Object.keys(modes), "replay", "local", "edge", "status", "on"]),
+    getArgumentCompletions: completeArgs([...Object.keys(modes), "test", "replay", "local", "edge", "status", "on"]),
     handler: async (args, ctx) => {
       const cmd = args.trim() || "status";
-      if (cmd === "replay") {
+      if (cmd === "replay" || cmd === "test") {
         if (mode === "off") return ctx.ui.notify("语音已关闭，请先用 /atw:voice brief 开启。", "info");
+        if (cmd === "test") {
+          if (process.platform !== "darwin") return ctx.ui.notify("语音播报目前仅支持 macOS。", "warning");
+          const source = engine === "edge" ? "微软 Edge 在线语音" : "Mac 本地语音";
+          ctx.ui.notify(`正在试听 · ${source} ${voiceName(engine)}`, "info");
+          void player.play("你好，这是圆桌派的语音测试。", engine);
+          return;
+        }
         if (!latest) return ctx.ui.notify("本会话暂无可重播的研究或评估。", "info");
         void player.play(mode === "full" || mode === "decision" ? latest.full : latest.brief, engine);
         return;

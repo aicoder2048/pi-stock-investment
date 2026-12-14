@@ -182,7 +182,7 @@ test("Pi speaks a saved brief once, respects mute during review and never replay
   expect(tips.at(-1)).toContain("暂无");
 });
 
-test("voice test uses a fixed sample without a saved report and never replaces replay", async () => {
+test.skipIf(process.platform !== "darwin")("voice test uses a fixed sample without a saved report and never replaces replay", async () => {
   const { emit, command, spoken, tips, event } = mockVoice(true);
   await emit("session_start");
   await command("local");
