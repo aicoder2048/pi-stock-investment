@@ -203,3 +203,18 @@ test("fresh NVDA research stays independent of multiple open cases, while histor
     await expect(ask(root, { question: q }, later)).rejects.toThrow("--case");
   }
 });
+
+test("a merger question reaches disclosure checks and explains an unexecuted search", async () => {
+  prices();
+  const report = await createContext(root, {question:"核查 NVDA 的合并谈判是否终止"}, now, {
+    refreshPrices:async()=>{},
+    gatherFundamentals: async()=>{throw Error("unexpected fundamentals")},
+    summarize: async()=>{throw Error("unexpected model")},
+    disclosures:async()=>({items:[],checks:["SEC 查询未执行，未配置 SEC_USER_AGENT。"]}),
+  });
+  expect(report.topics).toContain("event");
+  const source=report.steps.find(s=>s.topic==="event");
+  expect(source?.state).toBe("missing");
+  expect(source?.finding).toContain("SEC 查询未执行");
+  expect(source?.finding).not.toContain("未取得近 45 天匹配");
+});

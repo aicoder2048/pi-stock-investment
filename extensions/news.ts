@@ -428,6 +428,21 @@ tools.push({
   },
 });
 
+tools.push({
+  name: "nw_disclosures",
+  label: "NW: 公司与监管原文核查",
+  description: "查询近45天披露，按 SEC 受理时间读取重大 8-K，核对并购谈判与协议。未执行或失败不等于没有公告。",
+  params: { symbol: SYMBOL },
+  async run(p, signal) {
+    const { sym, crypto } = resolveSymbol(p.symbol);
+    if (crypto) return "仅适用于上市公司。";
+    const {checkDisclosures}=await import("./atw/disclosures");
+    const timeout=AbortSignal.timeout(12000);
+    const report=await checkDisclosures(sym, Date.now(), signal ? AbortSignal.any([signal,timeout]) : timeout, undefined,undefined,process.cwd());
+    return [...report.checks,...report.items.map(d=>[d.date,d.title,d.detail,d.url].join(" · "))].join("\n");
+  },
+});
+
 export default function newsExtension(pi: ExtensionAPI) {
   tools.forEach((spec, i) =>
     pi.registerTool({

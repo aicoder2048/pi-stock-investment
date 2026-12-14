@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseRss } from "../news";
-import { boundedText, filings, plain, type Reader } from "./disclosures";
+import { boundedText, dealEvidence, filings, plain, type Reader } from "./disclosures";
 import type { MarketEvent } from "./event-feed";
 
 type Subject = (text: string) => boolean;
@@ -140,8 +140,14 @@ export async function addEvidence(
   const filingsToCheck = sec.flatMap(({ title, url, availableAt, date }) => {
     if (!availableAt || !/^\d{4}-\d\d-\d\d$/.test(date) || !(Date.parse(date) <= now && Date.parse(date) >= now - 4 * day)) return [];
     // Exclude routine notices and unclassified filings. Item 5.02 can cover compensation as well as turnover.
-    if (!/SEC (?:10-Q|10-K|20-F)\b|\b(?:2\.02|4\.02|5\.02)\b/.test(title)) return [];
-    const category = /\b5\.02\b/.test(title) ? "董事及高管披露" : /\b4\.02\b/.test(title) ? "财报可靠性披露" : "财报与指引";
+    if (!/SEC (?:10-Q|10-K|20-F)\b|\b(?:1\.01|1\.02|2\.01|2\.02|4\.02|5\.02|8\.01)\b/.test(title)) return [];
+    const category = /\b(?:1\.01|1\.02|2\.01|8\.01)\b/.test(title)
+      ? "其他重大事项"
+      : /\b5\.02\b/.test(title)
+        ? "董事及高管披露"
+        : /\b4\.02\b/.test(title)
+          ? "财报可靠性披露"
+          : "财报与指引";
     return [{ title, url, category, source: edgar, published: availableAt }];
   });
   const fresh = (e: { published: string }) => Date.parse(e.published) <= now && Date.parse(e.published) >= now - 3 * day;
@@ -153,6 +159,11 @@ export async function addEvidence(
         .update(symbol + ":" + url)
         .digest("hex");
       const html = await get(url, source === edgar ? agent : undefined).catch(() => "");
+      if (event.category === "其他重大事项") {
+        const finding = dealEvidence(html);
+        if (!finding) return;
+        return { ...event, category: "并购进展", key, evidence: ["原文节选", source, published, url, finding].join(" · ") };
+      }
       const quote = excerpt(html, (value) =>
         source === edgar
           ? /\b(?:item [245]\.02|financial results|earnings|resign\w*|appointed|restatement|net income)\b/i.test(value)
@@ -163,6 +174,7 @@ export async function addEvidence(
     }),
   );
   for (const event of enriched) {
+    if (!event) continue;
     for (const [key, item] of events) if (item.url === event.url) events.delete(key);
     events.set(event.key, event);
   }

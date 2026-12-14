@@ -22,7 +22,7 @@ export function marketFocus(question: string) {
 }
 
 const topics: [Topic, RegExp][] = [
-  ["event", /事件|管理层|公告|治理|丑闻|辞职|离任|复任|调查|监管|合规|国会|听证|作证|证词|访谈|笔录|\b(?:ceo|cfo|resign\w*|scandal|governance|events?|interviews?|transcripts?|hearings?|testimony|testif\w*)\b/i],
+  ["event", /合并|并购|谈判|收购|终止协议|事件|管理层|公告|治理|丑闻|辞职|离任|复任|调查|监管|合规|国会|听证|作证|证词|访谈|笔录|\b(?:ceo|cfo|resign\w*|scandal|merger|negotiations?|acquisition|governance|events?|interviews?|transcripts?|hearings?|testimony|testif\w*)\b/i],
   ["market", /行情|\bmarket\b/i],
   ["earnings", /财报|季报|年报|业绩|披露|指引|营收|现金流|盈利质量|\b(?:earnings|revenue|cash flow|fcf|guidance|filings?)\b/i],
   ["valuation", /估值|市盈率|贵吗|便宜|高估|低估|隐含|合理价|\b(?:valuation|value|valued|undervalued|overvalued|p\/?e|eps)\b/i],

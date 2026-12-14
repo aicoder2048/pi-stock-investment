@@ -1,5 +1,5 @@
 import { researchExperts, skill } from "./skills";
-import { disclosures } from "./disclosures";
+import { checkDisclosures, type DisclosureCheck, type Disclosure } from "./disclosures";
 import { parseWorkerEvents, piPrompt, runProcess, WORKER_FLAGS } from "../committee";
 import { getDaily } from "../market-data";
 import type { Brief } from "./ask";
@@ -186,9 +186,13 @@ async function generatePlan(root: string, prompt: string) {
   }
 }
 
-export const researchServices = { generatePlan, refreshPrices, gatherFundamentals, summarize, inspect, disclosures };
+export const researchServices = {
+  generatePlan, refreshPrices, gatherFundamentals, summarize, inspect,
+  disclosures: (symbol: string, now: number, signal: AbortSignal, root: string) =>
+    checkDisclosures(symbol, now, signal, undefined, undefined, root),
+};
 export type ResearchServices = Omit<typeof researchServices, "generatePlan" | "inspect" | "disclosures"> & {
   generatePlan?: typeof generatePlan;
   inspect?: typeof inspect;
-  disclosures?: typeof disclosures;
+  disclosures?: (symbol: string, now: number, signal: AbortSignal, root: string) => Promise<DisclosureCheck | Disclosure[]>;
 };

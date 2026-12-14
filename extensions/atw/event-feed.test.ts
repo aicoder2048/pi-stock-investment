@@ -240,7 +240,8 @@ test("only configured SEC receives identity. Accepted material filings trigger e
     },
     { secAgent },
   );
-  expect(hits).toHaveLength(3);
+  expect(hits).toHaveLength(4);
+  expect(hits.some(url => url.endsWith("/b.htm"))).toBeTrue(); // Item 8.01 needs a body check, no deal in this one.
   expect(result.events).toHaveLength(1);
   expect(result.events[0].published).toBe("2026-12-14T12:00:00.000Z");
   expect(result.events[0].evidence).toContain("原文节选 · SEC EDGAR");

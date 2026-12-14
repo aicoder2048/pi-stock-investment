@@ -48,7 +48,7 @@ export function watchFocus(detail: string) {
   const focus = categories + " " + next;
   if (news || /公告|监管|听证|调查|披露/.test(next))
     jobs.push({ expert: "news", purpose: "核实事件原始来源、披露时间和价格异动时间，只有报道时保留证据缺口。" });
-  if (/财报|指引|盈利|营收|利润|现金流|估值|出口|EPS/i.test(focus))
+  if (/并购|协议|合并|财报|指引|盈利|营收|利润|现金流|估值|出口|EPS/i.test(focus))
     jobs.push({ expert: "fundamental", purpose: "对照原假设核对经营和盈利预期，区分已披露结果与推测。" });
   if (/出口|利率|通胀|宏观|美联储/.test(focus)) jobs.push({ expert: "macro", purpose: "核实政策变化的适用范围，分离行业和公司影响。" });
   if (/听证|作证|管理层|监管|情绪|资金/.test(focus))

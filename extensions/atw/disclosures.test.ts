@@ -1,5 +1,8 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { expect, test } from "bun:test";
-import { disclosures } from "./disclosures";
+import { checkDisclosures, dealEvidence, disclosures, filingNotes } from "./disclosures";
 
 const now = Date.parse("2026-03-10T12:00:00Z");
 const signal = new AbortController().signal;
@@ -99,4 +102,88 @@ test("missing identity, cancellation and upstream failure degrade to no records"
   expect(calls).toBe(0);
   expect(await disclosures("XYZ", now, signal, offline, identity)).toEqual([]);
   expect(calls).toBe(1);
+});
+
+test("SEC distinguishes disabled, failed, checked-empty, index-only and actually read filings", async () => {
+  const fail = async () => {
+    throw Error("do not leak private data");
+  };
+  const check = async (items: string[], html?: string) =>
+    checkDisclosures(
+      "XYZ.A",
+      now,
+      signal,
+      async (url, init) => {
+        expect(new URL(url).hostname.endsWith(".sec.gov")).toBeTrue();
+        expect(init.redirect).toBe("error");
+        expect(new Headers(init.headers).get("user-agent")).toBe(identity);
+        if (url.endsWith("tickers.json")) return Response.json(index);
+        if (url.endsWith(".json"))
+          return Response.json({ ...issuer, filings: { recent: { ...issuer.filings.recent, items: ["8.01"], form: items } } });
+        return html ? new Response(html) : fail();
+      },
+      identity,
+    );
+  expect((await checkDisclosures("TSLA", now, signal, fail, "")).checks.join(" ")).toContain("查询未执行");
+  const failure = await checkDisclosures("TSLA", now, signal, fail, identity);
+  expect(failure.checks.join(" ")).toContain("查询失败");
+  expect(failure.checks.join(" ")).not.toContain("private data");
+  expect((await check([])).checks.join(" ")).toContain("近 45 天匹配 0 份");
+  expect((await check(["8-K"])).items[0].detail).toContain("正文读取失败");
+  const row = (
+    await check(
+      ["8-K"],
+      "<p>Item 8.01 Other Events. The companies have terminated discussions regarding a potential business combination. Advisor engagements have been terminated.</p>",
+    )
+  ).items[0];
+  expect(row.detail).toContain("已读取正文");
+  expect(row.detail).toContain("停止讨论");
+  expect(row.availableAt).toBe("2026-03-10T10:12:30.000Z");
+});
+
+test("negotiations, adviser contracts, cancellations and conditional agreement language stay distinct", () => {
+  expect(dealEvidence("They terminated the merger agreement.")).toContain("终止合并协议");
+  expect(dealEvidence("The board will discontinue its evaluation of a potential combination.")).toBeUndefined();
+  expect(dealEvidence("The committees have not terminated discussions concerning a merger.")).toBeUndefined();
+  expect(dealEvidence("They terminated their advisors during merger talks.")).toBeUndefined();
+  expect(dealEvidence("If the merger agreement was terminated, costs could arise.")).toBeUndefined();
+  expect(dealEvidence("The committee has determined to discontinue its evaluation of a potential combination with the company.")).toContain(
+    "停止讨论",
+  );
+});
+
+test("local 8-K notes are bounded to their issuer and availability and never become URLs to fetch", async () => {
+  const root = mkdtempSync(join(tmpdir(), "atw-doc-"));
+  try {
+    const dir = join(root, ".atw-review", "filing-notes");
+    mkdirSync(dir, { recursive: true });
+    const row = {
+      symbol: "XYZ",
+      issuer: "Example",
+      accepted: "2026-03-10T10:00:00Z",
+      checked: "2026-03-10T11:00:00Z",
+      quote: "The companies have terminated discussions regarding a potential business combination",
+      url: "https://www.sec.gov/Archives/edgar/data/123/000000012326000123/xyz-20260310.htm",
+    };
+    writeFileSync(
+      join(dir, "XYZ.json"),
+      JSON.stringify([row, { ...row, checked: "2026-03-11T12:00:00Z" }, { ...row, url: "https://example.org" }, { ...row, symbol: "ABC" }]),
+    );
+    expect(filingNotes(root, "XYZ", now)).toHaveLength(1);
+    const out = await checkDisclosures(
+      "XYZ",
+      now,
+      signal,
+      async () => {
+        throw Error("offline");
+      },
+      "",
+      root,
+    );
+    expect(out.items[0].detail).toContain("非本次联网核验");
+    expect(out.checks.join(" ")).toContain("未执行");
+    expect(filingNotes(root, "XYZ", now - 7200000)).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

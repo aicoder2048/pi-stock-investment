@@ -1,3 +1,5 @@
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 export type Disclosure = { date: string; title: string; url: string; detail: string; availableAt?: string };
 export type Reader = (url: string, init: RequestInit) => Promise<Response>;
 const newsroom = "https://nvidianews.nvidia.com";
@@ -56,7 +58,7 @@ export async function filings(symbol: string, now: number, signal: AbortSignal, 
   const tickers = JSON.parse(await boundedText(index, 3_000_000)) as Record<string, { ticker: string; cik_str: number }>;
   const ticker = symbol.replace(".", "-");
   const cik = Object.values(tickers).find((x) => x.ticker === ticker)?.cik_str;
-  if (!cik || !Number.isSafeInteger(cik) || cik < 1 || cik > 9999999999) return [];
+  if (!cik || !Number.isSafeInteger(cik) || cik < 1 || cik > 9999999999) throw Error("issuer mapping unavailable");
   const response = await read("https://data.sec.gov/submissions/CIK" + String(cik).padStart(10, "0") + ".json", init);
   const issuer = JSON.parse(await boundedText(response, 4_000_000)) as {
     cik: string;
@@ -88,7 +90,28 @@ export async function filings(symbol: string, now: number, signal: AbortSignal, 
   return out;
 }
 
+export function dealEvidence(body: string) {
+  const text = plain(body.replace(/<(script|style|head|ix:hidden)\b[^>]*>[\s\S]*?<\/\1>/gi, " "));
+  const section = text.split(/forward.looking statements/i)[0];
+  const discussions = section.match(
+    /\b(?:terminated|ended|ceased|discontinued) (?:the |their )?(?:discussions|negotiations)(?: regarding a potential business combination)?\b|\bdiscontinue (?:its |the )?evaluation of a potential combination\b/i,
+  );
+  const contract = section.match(
+    /\b(?:terminated (?:the |its |their )?(?:definitive )?(?:agreement and plan of merger|merger agreement|business combination agreement)|(?:the )?(?:merger agreement|business combination agreement) (?:was|has been) terminated)\b/i,
+  );
+  const quote = discussions ?? contract;
+  if (!quote || !/\b(merger|combination|acquisition)\b/i.test(section) || quote.index === undefined) return;
+  const prefix = section.slice(Math.max(0, quote.index - 90), quote.index);
+  if (/\b(?:not|never|may|might|could|if|whether|will|would|intends? to|proposed to)\b[^.!?]{0,85}$/i.test(prefix)) return;
+  if (discussions && contract) return;
+  const finding = discussions
+    ? "停止讨论或评估潜在合并，不能据此断言已签合并协议被解除"
+    : "原文明确提及终止合并协议，须核对签约方和生效条件";
+  return finding + " · 〔" + quote[0] + "〕";
+}
+
 function priority(d: Disclosure) {
+  if (d.detail.includes("〔")) return 3;
   if (
     /\b(?:CEO|CFO|board|reinstat\w*|resign\w*|investigation|compliance|export controls?|national security|restatement|5\.02)\b/i.test(
       d.title,
@@ -99,37 +122,131 @@ function priority(d: Disclosure) {
   return 0;
 }
 
-export async function disclosures(
+export interface DisclosureCheck {
+  items: Disclosure[];
+  checks: string[];
+}
+
+// Local source notes are untrusted research context. Never use them as network targets or event triggers.
+export function filingNotes(root: string, symbol: string, now: number): Disclosure[] {
+  if (!/^[A-Z][A-Z0-9.-]{0,11}$/.test(symbol)) return [];
+  const file = join(root, ".atw-review", "filing-notes", symbol + ".json");
+  if (!existsSync(file)) return [];
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.size > 32000) throw Error("invalid notes");
+  const rows = JSON.parse(readFileSync(file, "utf8"));
+  if (!Array.isArray(rows) || rows.length > 16) throw Error("invalid notes");
+  const items: Disclosure[] = [];
+  for (const row of rows) {
+    if (
+      row?.symbol !== symbol ||
+      typeof row.issuer !== "string" ||
+      !/^[\p{L}\p{N} .,&-]{1,60}$/u.test(row.issuer) ||
+      typeof row.url !== "string" ||
+      !/^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/\d{1,10}\/\d{18}\/[a-zA-Z0-9_-]{1,128}\.htm[l]?$/.test(row.url) ||
+      typeof row.quote !== "string" ||
+      !/^[a-zA-Z0-9,.' -]{10,240}$/.test(row.quote) ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(row.accepted) ||
+      !(Date.parse(row.accepted) <= Date.parse(row.checked) && Date.parse(row.checked) <= now)
+    )
+      continue;
+    const finding = dealEvidence(row.quote);
+    if (!finding) continue;
+    items.push({
+      title: row.issuer + " · SEC 8-K · 本地原文摘录",
+      date: row.accepted.slice(0, 10),
+      availableAt: row.accepted,
+      url: row.url,
+      detail: "本地摘录，核对时间 " + row.checked + "，非本次联网核验。SEC 受理 " + row.accepted + "，首发时刻未确认。" + finding,
+    });
+  }
+  return items;
+}
+
+export async function checkDisclosures(
   symbol: string,
   now: number,
   signal: AbortSignal,
   read: Reader = fetch,
-  agent = process.env.SEC_USER_AGENT ?? "",
-): Promise<Disclosure[]> {
-  if (signal.aborted || !Number.isFinite(now)) return [];
-  const jobs = [filings(symbol, now, signal, read, agent)];
-  if (symbol === "NVDA") {
-    const page = async (number: number) => {
-      const res = await read(newsroom + "/news?c=21926&page=" + number, { signal, redirect: "error" });
-      return res.ok ? releases(await boundedText(res)) : [];
-    };
-    jobs.push(page(1), page(2), page(3));
-  }
-  const all = await Promise.allSettled(jobs);
+  agent = process.env.SEC_USER_AGENT?.trim() ?? "",
+  root?: string,
+): Promise<DisclosureCheck> {
+  if (signal.aborted || !Number.isFinite(now)) return { items: [], checks: ["核查未执行，时间无效或已取消。"] };
+  const checks: string[] = [];
   const unique = new Map<string, Disclosure>();
-  for (const result of all) {
-    if (result.status === "rejected") continue;
-    for (const event of result.value) {
-      const date = Date.parse(event.date);
-      if (!(date <= now && date >= now - 45 * day) || new Date(date).toISOString().slice(0, 10) !== event.date) continue;
-      unique.set(event.url, event);
+  const recent = (event: Disclosure) => {
+    const date = Date.parse(event.date);
+    return date <= now && date >= now - 45 * day && new Date(date).toISOString().slice(0, 10) === event.date;
+  };
+  const sec = async () => {
+    if (!agent) {
+      checks.push("SEC 查询未执行，未配置 SEC_USER_AGENT。");
+      return;
+    }
+    if (!/^[\x20-\x7e]{1,200}$/.test(agent) || !/[^\s@]+@[^\s@]+\.[^\s@]+/.test(agent)) {
+      checks.push("SEC 查询未执行，联系标识格式无效。");
+      return;
+    }
+    const rows = (await filings(symbol, now, signal, read, agent)).filter(recent);
+    checks.push("SEC 申报索引已查询，近 45 天匹配 " + rows.length + " 份。");
+    for (const row of rows) unique.set(row.url, row);
+    const candidates = rows
+      .filter((d) => /^SEC 8-K\b/.test(d.title) && /\b(?:8\.01|1\.01|1\.02|2\.01|7\.01)\b/.test(d.title))
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 4);
+    for (const row of candidates) {
+      try {
+        const html = await boundedText(await read(row.url, { signal, redirect: "error", headers: { "User-Agent": agent } }), 3_000_000);
+        if (!/\bItem\s+(?:8\.01|1\.0[12]|2\.01|7\.01)\b/i.test(plain(html))) throw Error("form unavailable");
+        const finding = dealEvidence(html);
+        row.detail = "SEC 受理 " + row.availableAt + "。已读取正文。" + (finding ?? "未提取明确的并购终止措辞，仍需核对原文。");
+      } catch {
+        row.detail = "SEC 受理 " + row.availableAt + "。正文读取失败或无法识别，只有索引。";
+      }
+    }
+  };
+  const jobs = [
+    sec().catch(() => {
+      checks.push("SEC 申报索引查询失败，无法判断是否有公告。");
+    }),
+  ];
+  if (symbol === "NVDA") {
+    for (const page of [1, 2, 3])
+      jobs.push(
+        (async () => {
+          const html = await boundedText(await read(newsroom + "/news?c=21926&page=" + page, { signal, redirect: "error" }));
+          const items = releases(html);
+          if (!items.length) throw Error("unrecognized");
+          for (const item of items.filter(recent)) unique.set(item.url, item);
+        })().catch(() => {
+          checks.push("NVIDIA 新闻室第 " + page + " 页读取失败。");
+        }),
+      );
+  } else checks.push("公司新闻室未接入，未核验公司网站。");
+  await Promise.all(jobs);
+  if (root) {
+    try {
+      for (const item of filingNotes(root, symbol, now).filter(recent)) {
+        const online = unique.get(item.url);
+        if (!online) unique.set(item.url, item);
+        else if (!online.detail.includes("已读取正文")) online.detail += " " + item.detail;
+      }
+    } catch {
+      checks.push("本地原文摘录格式无效或无法读取。");
     }
   }
   const latest = (a: Disclosure, b: Disclosure) => b.date.localeCompare(a.date);
-  return [...unique.values()]
-    .sort((a, b) => priority(b) - priority(a) || latest(a, b))
-    .slice(0, 8)
-    .sort(latest);
+  return {
+    items: [...unique.values()]
+      .sort((a, b) => priority(b) - priority(a) || latest(a, b))
+      .slice(0, 8)
+      .sort(latest),
+    checks: checks.sort(),
+  };
+}
+
+export async function disclosures(...args: Parameters<typeof checkDisclosures>): Promise<Disclosure[]> {
+  return (await checkDisclosures(...args)).items;
 }
 
 export function governance(items: Disclosure[]) {

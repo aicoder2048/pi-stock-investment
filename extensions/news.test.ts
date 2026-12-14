@@ -107,10 +107,10 @@ describe("headlines for a move day", () => {
   });
 });
 
-test("registers nw_moves, nw_headlines, nw_calendar", () => {
+test("registers price, headline, calendar and primary disclosure tools", () => {
   const names: string[] = [];
   newsExtension({ registerTool: (t: any) => names.push(t.name) } as any);
-  expect(names).toEqual(["nw_moves", "nw_headlines", "nw_calendar"]);
+  expect(names).toEqual(["nw_moves", "nw_headlines", "nw_calendar", "nw_disclosures"]);
 });
 
 describe.skipIf(!LIVE)("live (TA_LIVE=1)", () => {

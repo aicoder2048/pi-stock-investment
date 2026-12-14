@@ -260,26 +260,28 @@ export async function collectResearch(
   }
   if (automatic && services.disclosures && (signals(question, steps).event || topics.includes("event") || topics.includes("earnings"))) {
     const title = "公司公告与监管披露";
-    const items = await services.disclosures(symbol, now, AbortSignal.timeout(12000)).catch(() => []);
+    const report = await services.disclosures(symbol, now, AbortSignal.timeout(12000), root).catch(() => ({
+      items: [], checks: ["披露查询失败，无法判断是否有公告。"],
+    }));
+    const {items, checks} = Array.isArray(report) ? {items:report,checks:[]} : report;
+    const status = checks.join(" ");
     if (items.length) {
       const finding = items.map((item) => item.date + " · " + item.title + " · " + item.detail + " " + item.url).join("\n");
-      publicFacts.push(finding);
+      publicFacts.push([status,finding].filter(Boolean).join("\n"));
       steps.push({
         title,
         state: "source",
         topic: "event",
         disclosures: items,
         finding,
-        why: "按披露日期列示。文件索引不能代替正文，事件与异动同日也不能证明因果。",
+        why: status + " 按披露日期列示。文件索引不能代替正文，事件与异动同日也不能证明因果。",
       });
     } else {
       steps.push({
         ...missing(
           title,
-          "未取得近 45 天匹配的一手披露，不能以新闻标题确认事件。",
-          symbol !== "NVDA" && !process.env.SEC_USER_AGENT
-            ? "未配置 SEC_USER_AGENT，无法查询 SEC 申报索引。"
-            : "待核对公司公告或监管文件。",
+          status || "没有返回可核验的披露，不能据此认定没有公告。",
+          "请区分未执行、查询失败与已查无匹配。未核验原文时不能用标题确认事件。",
         ),
         topic: "event",
       });

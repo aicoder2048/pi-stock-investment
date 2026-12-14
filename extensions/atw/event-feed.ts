@@ -24,6 +24,7 @@ const aliases: Record<string, string[]> = {
   GOOGL: ["Alphabet"],
 };
 const topics: [string, RegExp][] = [
+  ["并购进展", /\b(?:terminat(?:es?|ed)|end(?:s|ed)?|call(?:s|ed)? off|discontinue[sd]?)\b.{0,50}\b(?:merger|acquisition|business combination)\b|\b(?:merger|acquisition) (?:talks|negotiations|discussions|agreement) (?:end|collapse|break down|terminated)\b/i],
   [
     "听证与作证",
     /\b(?:testif(?:y|ies|ied|ying)|testimony|(?:congressional|senate|house|committee|congress|regulatory) hearings?|appears? before (?:the )?(?:congress|senate|house))\b/i,
