@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Reader } from "./disclosures";
-import { massiveMarket } from "./massive-market";
+import { massiveEvents, massiveMarket } from "./massive-market";
 
 const market = { start: "2026-11-12", end: "2026-12-11", close: "622.18", stock: "", benchmark: "", spread: "" };
 const now = Date.parse("2026-12-12T03:30Z");
@@ -138,4 +138,95 @@ test("permission, throttling and missing keys do not imply an empty news search"
     expect(result.sources?.[1].detail).toContain(String(code));
     expect(JSON.stringify(result)).not.toContain(key);
   }
+});
+
+function article(published_utc: string, title: string) {
+  return { ...story, published_utc, title, article_url: "https://news.example/" + title };
+}
+
+test("historical windows cross a DST weekend and assign the opening instant to intraday", async () => {
+  let requested = "";
+  const [result] = await massiveEvents("META", ["2026-03-09"], now, signal, key, async (url) => {
+    requested = url;
+    return Response.json({
+      results: [
+        article("2026-03-09T20:00:00Z", "closed"),
+        article("2026-03-06T20:59:59Z", "before"),
+        article("2026-03-09T13:30:00Z", "opening"),
+        article("2026-03-06T21:00:00Z", "prior"),
+        article("2026-03-08T16:30:00Z", "sunday"),
+        article("2026-03-09T19:59:59Z", "late"),
+      ],
+    });
+  });
+  const q = new URL(requested).searchParams;
+  expect(q.get("published_utc.gte")).toBe("2026-03-06T21:00:00.000Z");
+  expect(q.get("published_utc.lt")).toBe("2026-03-09T20:00:00.000Z");
+  expect(result.status).toBe("used");
+  expect(result.leads.map((x) => [x.title, x.timeET, x.phase])).toEqual([
+    ["prior", "2026-03-06 16:00", "隔夜"],
+    ["sunday", "2026-03-08 12:30", "隔夜"],
+    ["opening", "2026-03-09 09:30", "盘中"],
+    ["late", "2026-03-09 15:59", "盘中"],
+  ]);
+  expect(result.leads[0].published).toBe("2026-03-06T21:00:00.000Z");
+});
+
+test("early closes separate contiguous event windows and skip the holiday", async () => {
+  const starts: string[] = [];
+  const [friday, monday] = await massiveEvents("META", ["2026-11-27", "2026-11-30"], now, signal, key, async (url) => {
+    starts.push(new URL(url).searchParams.get("published_utc.gte")!);
+    return Response.json({ results: [article("2026-11-27T18:00:00Z", "after")] });
+  });
+  expect(starts.sort()).toEqual(["2026-11-25T21:00:00.000Z", "2026-11-27T18:00:00.000Z"]);
+  expect(friday).toMatchObject({ status: "empty", leads: [] });
+  expect(monday.leads[0].phase).toBe("隔夜");
+});
+
+test("discard unsafe and duplicate leads, limit each phase and indicate incomplete coverage", async () => {
+  const at = "2026-12-11T12:00:00Z";
+  const results = [
+    { ...article(at, "other"), tickers: ["SPY"] },
+    article(at, key),
+    { ...article(at, "bad-link"), article_url: "file:///secret" },
+    article(at, "first"),
+    { ...article(at, "first"), article_url: "https://example.org/dup" },
+    { ...article(at, "duplicated"), article_url: "https://news.example/first#entry" },
+    article(at, "second"),
+    article(at, "third"),
+  ];
+  const [result] = await massiveEvents("META", ["2026-12-11"], now, signal, key, async () =>
+    Response.json({ results, next_url: key }),
+  );
+  expect(result.leads.map((x) => x.title)).toEqual(["first", "second"]);
+  expect(result.detail).toContain("覆盖不全");
+  expect(result.detail).toContain("每个时段");
+  expect(JSON.stringify(result)).not.toContain(key);
+});
+
+test("unavailable news is distinct from an empty feed, with at most five distinct requests", async () => {
+  let calls = 0;
+  const read: Reader = async () => {
+    calls++;
+    return Response.json({ message: key }, { status: 403 });
+  };
+  const days = ["2026-12-04", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"];
+  const res = await massiveEvents("META", days, now, signal, key, read);
+  expect(calls).toBe(5);
+  expect(res).toHaveLength(5);
+  expect(res.every((x) => x.status === "unavailable" && x.detail.includes("403"))).toBeTrue();
+  expect(JSON.stringify(res)).not.toContain(key);
+  const rejected = await massiveEvents(
+    "META",
+    ["2026-12-11", "2026-11-26", "2026-12-01?", "2026-02-30"],
+    Date.parse("2026-12-11T17:00Z"),
+    signal,
+    key,
+    read,
+  );
+  expect(rejected.every((x) => x.status === "unavailable")).toBeTrue();
+  await massiveEvents("META", days, now, signal, "", read);
+  await massiveEvents("../META", days, now, signal, key, read);
+  await massiveEvents("META", days, now, AbortSignal.abort(), key, read);
+  expect(calls).toBe(5);
 });
