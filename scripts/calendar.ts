@@ -7,14 +7,14 @@
  * Macro: FOMC decisions and CPI / jobs / PCE / PPI / retail sales / GDP releases for the next
  * 60 days, plus those of the last 3 days (marked released on the dashboard) (mc_calendar: federalreserve.gov + FRED; FRED needs FRED_API_KEY).
  * Per stock: next earnings date (and whether Yahoo marks it as an estimate) and ex-dividend date,
- * for every symbol with an open decision in the journal (Yahoo quoteSummary).
+ * for every symbol with an open decision in ATW (Yahoo quoteSummary).
  *
  * The dashboard reads the cache and never goes to the network. A part that fails keeps the events
  * it had last time, so one bad fetch does not empty the calendar.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadJournal } from "../extensions/journal";
+import { watchView } from "../extensions/atw/watch-view";
 import { quoteSummary } from "../extensions/fa";
 import { tools as macroTools } from "../extensions/macro";
 import { ROOT } from "../extensions/market-data";
@@ -75,7 +75,7 @@ export function loadCalendar(root = ROOT): Calendar | undefined {
 export async function refreshCalendar(opts: { root?: string; symbols?: string[]; days?: number } = {}): Promise<Calendar> {
   const root = opts.root ?? ROOT;
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-  const symbols = opts.symbols ?? [...new Set(loadJournal(root).filter((e) => e.status === "open").map((e) => e.symbol.toUpperCase()))];
+  const symbols = opts.symbols ?? [...new Set(watchView(root).open.map((e) => e.symbol.toUpperCase()))];
   const old = loadCalendar(root);
   const gaps: string[] = [];
 

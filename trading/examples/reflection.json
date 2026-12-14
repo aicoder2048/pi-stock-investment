@@ -1,0 +1,8 @@
+{
+  "decisionId": "替换为 attribution 中的 decisionId",
+  "horizon": 5,
+  "revision": "demo-1",
+  "evidence": "演示用 NVDA 日线突破决议，D+5 方向表现约 -0.78%，相对 SPY 约 -1.90%。",
+  "counterEvidence": "模拟决议没有成交回报，个股落后无法单独证明突破规则失效。",
+  "nextCheck": "D+20 核对同一决议相对 SPY 的表现，并单独检查规则的实际触发日。"
+}

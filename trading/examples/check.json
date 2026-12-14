@@ -1,0 +1,9 @@
+{
+  "caseId": "xyz-short-horizon", "symbol": "XYZ", "horizon": "5 sessions",
+  "thesis": "日收盘价维持在 95 以上", "metric": "close", "declaredAt": "2026-07-01T10:00:00Z",
+  "currency": "USD", "unit": "USD/share", "definition": "official unadjusted close", "invalidateBelow": 95,
+  "observation": {
+    "ref": "example/close/XYZ", "version": "1", "availableAt": "2026-07-02T20:00:00Z",
+    "currency": "USD", "unit": "USD/share", "definition": "official unadjusted close", "value": 94
+  }
+}

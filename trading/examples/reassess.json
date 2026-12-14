@@ -1,0 +1,15 @@
+{
+  "caseId": "xyz-growth", "symbol": "XYZ", "period": "FY26Q2",
+  "disclosure": {
+    "ref": "example/XYZ/Q2", "version": "1",
+    "publishedAt": "2026-07-02T20:05:00Z", "availableAt": "2026-07-02T20:06:00Z",
+    "actuals": [
+      {
+        "metric": "growth", "currency": "USD", "unit": "%", "definition": "organic revenue YoY",
+        "value": 15, "location": "p2 table 1"
+      }
+    ],
+    "objections": ["未披露一次性收益明细，不能据总利润率推断持续盈利能力。"],
+    "nextCheck": "季度报告发布后核对费用附注"
+  }
+}

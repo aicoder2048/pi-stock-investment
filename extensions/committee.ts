@@ -20,9 +20,11 @@
  *
  * Load with: pi -e ./extensions/committee.ts --tools convene_committee
  */
+import {researchExperts} from "./atw/schemas";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { isDeepStrictEqual } from "node:util";
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -70,7 +72,7 @@ export const EXPERTS = {
   backtest: {
     name: "策略验证师",
     recipe: "strategy-validation",
-    covers: "回测方案里技术信号的历史优势；策略菜单只有 ema_cross 均线交叉 / supertrend 超级趋势翻转 / macd_divergence 半神 MACD 背离 / breakout 突破，下一根开盘进场、ATR 止损、R 倍数止盈、扣费；给出有优势 / 优势不明显 / 无优势 / 样本不足、最长连亏和最大回撤。需要任务书里的品种、周期、方向、进场信号原文、止损和止盈",
+    covers: "只验证可重复的技术规则（ema_cross / supertrend / macd_divergence / breakout）。任务书须附单行 BT_PLAN 完整 JSON，含信号参数、品种、周期、方向、样本根数、ATR 止损、R 止盈、持有期与费用。下一根开盘进场。不能验证主观判断或整份决议。",
   },
   macro: {
     name: "宏观策略师",
@@ -106,16 +108,17 @@ export interface ProcessResult {
   ms: number;
 }
 
-/** Run a command with stdin closed (pi would otherwise wait on an open stdin pipe). */
 export function runProcess(
   command: string,
   args: string[],
-  opts: { cwd: string; timeoutMs: number; signal?: AbortSignal; onLine?: (line: string) => void; env?: Record<string, string> },
+  opts: { cwd: string; timeoutMs: number; input?:string; signal?: AbortSignal; onLine?: (line: string) => void; env?: Record<string, string> },
 ): Promise<ProcessResult> {
   return new Promise((done) => {
     const started = Date.now();
     const env = opts.env ? { ...process.env, ...opts.env } : process.env;
-    const child = spawn(command, args, { cwd: opts.cwd, stdio: ["ignore", "pipe", "pipe"], env });
+    const child = spawn(command, args, { cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"], env });
+    child.stdin.on("error", (err) => { if ((err as NodeJS.ErrnoException).code !== "EPIPE") child.kill(); });
+    child.stdin.end(opts.input);
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -206,8 +209,9 @@ export function describeArgs(a: Record<string, any>): string {
 }
 
 /** Extract the final answer and the tool calls from pi's `--mode json` event stream. */
-export function parseWorkerEvents(stdout: string): { report: string; toolCalls: string[]; error?: string } {
+export function parseWorkerEvents(stdout: string, backtestBrief?: string): { report: string; toolCalls: string[]; error?: string } {
   let report = "";
+  const receipts: { plan: unknown; text: string }[] = [];
   let error: string | undefined;
   const toolCalls: string[] = [];
   for (const line of stdout.split("\n")) {
@@ -221,6 +225,10 @@ export function parseWorkerEvents(stdout: string): { report: string; toolCalls: 
     if (ev.type === "tool_execution_start") {
       toolCalls.push(`${ev.toolName}(${describeArgs(ev.args ?? {})})`);
     }
+    if (backtestBrief !== undefined && ev.type === "tool_execution_end" && ev.toolName === "bt_backtest" && ev.isError === false) {
+      const part = ev.result?.content?.[0];
+      receipts.push({ plan: ev.result?.details?.plan, text: part?.type === "text" && typeof part.text === "string" ? part.text.trim() : "" });
+    }
     if (ev.type === "agent_end") {
       const msgs: any[] = ev.messages ?? [];
       const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
@@ -230,6 +238,23 @@ export function parseWorkerEvents(stdout: string): { report: string; toolCalls: 
         .map((c: any) => c.text)
         .join("\n")
         .trim();
+    }
+  }
+  if (backtestBrief !== undefined && report && !error) {
+    const lines = backtestBrief.split("\n").map(line => line.trim()).filter(line => line.startsWith("BT_PLAN "));
+    let plan: unknown;
+    if (lines.length === 1) {
+      try { plan = JSON.parse(lines[0].slice(8)); } catch { /* Invalid briefs cannot support a verdict. */ }
+    }
+    const receipt = receipts[0];
+    if (plan && typeof plan === "object" && receipts.length === 1 && receipt.text && isDeepStrictEqual(plan, receipt.plan)) {
+      report = `## 已核对 BT_PLAN 的工具原文\n${receipt.text}\n\n## 验证师解读（以工具原文为准）\n${report}`;
+    } else {
+      const reason = !plan || typeof plan !== "object" ? "任务书缺少唯一有效的 BT_PLAN"
+        : !receipts.length ? "未收到成功的工具回执"
+        : receipts.length > 1 ? "同一任务有多次成功回测"
+        : "回测内容为空或实际规则和 BT_PLAN 不一致";
+      report = `无法验证：${reason}。不得据此评价方案。`;
     }
   }
   return { report, toolCalls, error };
@@ -257,6 +282,10 @@ export function workerLineEvent(line: string, index: number, task: Task): Commit
 }
 
 /** Flags that keep a worker to its own domain tools. */
+export function piPrompt(text: string) {
+  return /^[-@]/.test(text) ? "任务内容\n" + text : text;
+}
+
 export const WORKER_FLAGS = ["--no-session", "--no-builtin-tools", "--no-mcp", "--no-skills", "--mode", "json"];
 
 /** Ollama serves one request at a time here, so experts take turns; cloud models run up to 4 at once. */
@@ -313,7 +342,7 @@ export async function convene(
     const ex = EXPERTS[task.expert];
     opts.onProgress?.(`正在请${ex.name}分析（第 ${++started}/${tasks.length} 份任务书）…`);
     opts.onEvent?.({ kind: "start", index: i, task });
-    const result = await runProcess(just, [ex.recipe, ...WORKER_FLAGS, "--thinking", thinking, "-p", task.request], {
+    const result = await runProcess(just, [ex.recipe, ...WORKER_FLAGS, "--thinking", thinking, "-p", piPrompt(task.request)], {
       cwd: opts.cwd,
       timeoutMs,
       signal: opts.signal,
@@ -325,7 +354,7 @@ export async function convene(
           }
         : undefined,
     });
-    const { report, toolCalls, error } = parseWorkerEvents(result.stdout);
+    const { report, toolCalls, error } = parseWorkerEvents(result.stdout, task.expert === "backtest" ? task.request : undefined);
     if (result.ok && (!report || error)) {
       result.ok = false;
       result.stderr += `\n专家进程正常退出，但没有产出最终答复。${error ? `模型错误：${error}` : ""}`;
@@ -336,7 +365,8 @@ export async function convene(
         mkdirSync(opts.logDir, { recursive: true });
         const stamp = new Date().toISOString().replace(/[:.]/g, "-");
         logFile = join(opts.logDir, `${stamp}-${i + 1}-${task.expert}.jsonl`);
-        writeFileSync(logFile, JSON.stringify({ type: "committee_task", task, model: opts.model ?? process.env.PI_MODEL ?? "" }) + "\n" + result.stdout + (result.stderr ? `\n${JSON.stringify({ type: "stderr", text: result.stderr })}\n` : ""));
+        const processEvent = { type: "committee_process", code: result.code, timedOut: result.timedOut, aborted: result.aborted };
+        writeFileSync(logFile, JSON.stringify({ type: "committee_task", task, model: opts.model ?? process.env.PI_MODEL ?? "" }) + "\n" + result.stdout + `\n${JSON.stringify(processEvent)}\n` + (result.stderr ? `${JSON.stringify({ type: "stderr", text: result.stderr })}\n` : ""));
       } catch {
         logFile = undefined; // logging is best effort; the report itself is still returned
       }
@@ -446,11 +476,17 @@ export function applyEvent(members: MemberState[], e: CommitteeEvent, now = Date
 // ============================================================================
 
 export default function committeeExtension(pi: ExtensionAPI) {
-  const members = initialMembers();
+  registerCommittee(pi,false);
+}
+
+export function registerCommittee(pi: ExtensionAPI, researchOnly:boolean) {
+  const available:readonly ExpertId[]=researchOnly?researchExperts:EXPERT_IDS;
+  const members = initialMembers().filter(m=>m.id==="chair" || available.some(id=>id===m.id));
   // every report of this session; reports from runStart on belong to the current question
   const history: TaskReport[] = [];
   let runStart = 0;
   const chair = members[0];
+  if(researchOnly) Object.assign(chair,{name:"研究经理",covers:"按证据派工、质检、交付 ATW 简报"});
   let gridCols: number | undefined;
   let ui: any; // ExtensionUIContext of the interactive session, if any
   let tui: any; // set when the widget is first rendered
@@ -490,7 +526,7 @@ export default function committeeExtension(pi: ExtensionAPI) {
     if (!ctx.hasUI) return;
     showBoard(ctx);
     const list = members.map((m) => `${m.role === "主持" ? "★" : "·"} ${m.name}（${m.role}）`).join("\n");
-    ctx.ui.notify(`投委会已就位：\n${list}\n\n/experts           查看成员与状态\n/experts-grid <1-4> 设置专家看板列数`, "info");
+    ctx.ui.notify(`${researchOnly?"ATW 研究团队已就位，直接输入研究问题。":"投委会已就位："}\n${list}\n\n/experts           查看成员与状态\n/experts-grid <1-4> 设置专家看板列数`, "info");
   });
   pi.on("before_agent_start", async (e: any) => {
     runStart = history.length;
@@ -520,7 +556,7 @@ export default function committeeExtension(pi: ExtensionAPI) {
   });
   pi.on("agent_end", async () => {
     chair.lastMs = chair.startedAt !== undefined ? Date.now() - chair.startedAt : undefined;
-    Object.assign(chair, { status: "answered", startedAt: undefined, activity: "已给出投委会决议" });
+    Object.assign(chair, { status: "answered", startedAt: undefined, activity: researchOnly?"本轮研究会话已结束":"已给出投委会决议" });
     refresh();
   });
 
@@ -547,7 +583,7 @@ export default function committeeExtension(pi: ExtensionAPI) {
     },
   });
 
-  const roster = EXPERT_IDS.map((id) => `- ${id}：${EXPERTS[id].name} —— ${EXPERTS[id].covers}`).join("\n");
+  const roster = available.map((id) => `- ${id}：${EXPERTS[id].name} —— ${EXPERTS[id].covers}`).join("\n");
   pi.registerTool({
     name: "convene_committee",
     label: "召集投委会",
@@ -555,8 +591,8 @@ export default function committeeExtension(pi: ExtensionAPI) {
       "召集投资委员会：把任务书分别发给专家，每位专家用自己的工具和实时数据独立分析，返回全部报告。用本地 Ollama 模型时专家依次执行（每位约 1–3 分钟），用云端模型时最多 4 位同时执行；无论哪种，专家都互相看不到对方的结论。" +
       `\n专家名单：\n${roster}\n` +
       "一次调用可以发多份任务书（同一位专家也可以收多份，例如不同品种）。追问时再调用一次，并把需要的上下文写进新任务书——专家不记得之前的对话。",
-    promptSnippet: "Send task briefs to expert workers (" + EXPERT_IDS.join(", ") + ") and get their independent reports",
-    promptGuidelines: [
+    promptSnippet: "Send task briefs to expert workers (" + available.join(", ") + ") and get their independent reports",
+    promptGuidelines: researchOnly ? ["只召集研究专家。正式评估、风控与反方审查由 ATW 另行执行。"] : [
       "Use convene_committee for any market or investment analysis; you have no other way to get prices, indicators, financials or news.",
       "In convene_committee task briefs, give each expert everything it needs (ticker, timeframe, purpose, position, risk limits): experts do not see the user's message or each other's reports.",
       "Before recommending any trade, send the drafted plan (symbol, side, entry, stop, quantity, account size, holdings) to the risk expert in a separate convene_committee call; its approved quantity is a ceiling.",
@@ -565,7 +601,7 @@ export default function committeeExtension(pi: ExtensionAPI) {
     parameters: Type.Object({
       tasks: Type.Array(
         Type.Object({
-          expert: Type.Unsafe<ExpertId>({ type: "string", enum: EXPERT_IDS, description: "专家：" + EXPERT_IDS.join(" / ") }),
+          expert: Type.Unsafe<ExpertId>({ type: "string", enum: available, description: "专家：" + available.join(" / ") }),
           request: Type.String({ description: "任务书：品种（代码）、周期、目的、当前持仓、风险约束、需要回答的具体问题、需要的输出" }),
         }),
         { minItems: 1, maxItems: 6, description: "任务书列表，按顺序执行" },
@@ -573,6 +609,7 @@ export default function committeeExtension(pi: ExtensionAPI) {
     }),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     async execute(_id, params, signal, onUpdate, ctx) {
+      if (params.tasks.some(t=>!available.includes(t.expert))) throw Error("无权召集该角色");
       const root = projectDir(ctx.cwd);
       // the red team reviews the original reports of this question (or of the previous one,
       // when a follow-up convenes it directly)

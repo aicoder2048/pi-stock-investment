@@ -5,7 +5,7 @@
  *   bun scripts/dashboard.ts  write it only (the after-close job and the brief do this)
  *   bun scripts/dashboard.ts --menubar   print the SwiftBar menu (scripts/menubar.sh runs this)
  *
- * Everything is read from local files and launchd: journal/decisions.json, journal/watch-log.jsonl,
+ * Everything is read from local files and launchd: ATW watches, archived journal,
  * data/*.csv (latest closes), reports/briefs/, logs/schedule/, `launchctl print`. The page stays on
  * this Mac (reports/ is not in git) and reloads itself every 5 minutes.
  */
@@ -13,14 +13,16 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { scoreAll, summarize, writeScorecard } from "./scorecard";
-import { decisionChange, describe, loadJournal, type Condition, type Entry } from "../extensions/journal";
+import { watchView } from "../extensions/atw/watch-view";
+import { decisionChange, describe, loadJournal as loadArchive, type Condition, type Entry } from "../extensions/journal";
 import { dataDir, parseCsv, ROOT } from "../extensions/market-data";
 import { fromEastern, JOBS, label, logDir, runTimes, type Job } from "./schedule";
 import { loadCalendar, type CalEvent } from "./calendar";
+import { writeBoard } from "./atw-dashboard";
 import { renderHtml } from "./dashboard-page";
 export { renderHtml };
 import { eastern } from "./watch";
-import { INTRADAY_TAG } from "./review";
+import { INTRADAY_TAG } from "./atw-review";
 
 // ============================================================================
 // Status model
@@ -52,7 +54,6 @@ export interface WatchEvent {
   event: string;
   id?: number;
   symbol?: string;
-  detail?: string;
   hit?: { date: string; trigger: string; label?: string; closes?: Record<string, number>; detail?: string };
   trigger?: string; // intraday-alert
   detail?: string; // intraday-alert
@@ -73,6 +74,7 @@ export interface Activity {
   title: string;
   detail?: string;
   report?: string;
+  source?: "atw";
   chain?: boolean; // follows from the entry before it (a trigger → its decision)
 }
 
@@ -172,7 +174,10 @@ export function assess(s: Pick<Status, "jobs" | "events" | "lastCheck">, now = n
   }
   const since = now.getTime() - 3 * DAY;
   const recent = s.events.filter((e) => Date.parse(e.at) >= since);
-  for (const e of recent.filter((e) => e.event === "review-failed")) problems.push(`#${e.id} ${e.symbol} 触发后复查没有完成（会自动重试）`);
+  for (const e of recent.filter((e) => e.event === "review-failed")) {
+    if (!recent.some((later) => later.event === "review" && later.id === e.id && later.at > e.at))
+      problems.push(`#${e.id} ${e.symbol} 触发后复查没有完成，请检查运行记录`);
+  }
   // weekdays only: more than 4 calendar days without a check means the job is not running
   if (s.jobs.some((j) => j.name === "after-close" && j.installed) && (!s.lastCheck || now.getTime() - Date.parse(s.lastCheck) > 4 * DAY))
     problems.push(`收盘后检查超过 4 天没有运行${s.lastCheck ? `（上次 ${s.lastCheck.slice(0, 10)}）` : ""}：Mac 是否一直关机？`);
@@ -230,6 +235,8 @@ export function buildActivity(journal: Entry[], events: WatchEvent[], briefs: { 
   for (const e of events) {
     if (e.event === "check")
       out.push({ at: e.at, kind: "check", auto: true, title: `收盘后检查：看了 ${e.open ?? 0} 条决议的复查条件`, detail: e.hits?.length ? `${e.hits.map((i) => `#${i}`).join("、")} 的条件成立了` : "都没有触发，继续盯着", report: recap(e.at) });
+    else if (e.event === "atw-hit" || e.event === "atw-intraday")
+      out.push({ at: e.at, kind: "trigger", source: "atw", auto: true, intraday: e.event === "atw-intraday", title: `ATW ${e.event === "atw-intraday" ? "盘中" : "盘后"}触发 #${e.id} ${e.symbol}`, detail: e.detail, report: "reports/atw.html" });
     else if (e.event === "review") {
       const px = e.hit?.closes ? Object.entries(e.hit.closes).map(([k, v]) => `${k} 收盘 ${v}`).join("，") : "";
       out.push({ at: e.at, kind: "trigger", auto: true, title: `发现 ${e.hit?.trigger ?? e.symbol}，自己召集投委会`, detail: [px && `${e.hit?.date} ${px}`, e.hit?.label && `决议 #${e.id} 的复查条件：${e.hit.label}`].filter(Boolean).join("；") });
@@ -237,7 +244,7 @@ export function buildActivity(journal: Entry[], events: WatchEvent[], briefs: { 
       out.push({ at: e.at, kind: "alert", auto: true, intraday: true, title: `盘中提醒 #${e.id} ${e.symbol}`, detail: e.detail ?? e.trigger });
     else if (e.event === "intraday-review")
       out.push({ at: e.at, kind: "trigger", auto: true, intraday: true, title: `盘中越线：${e.hit?.trigger ?? e.symbol}，紧急召集投委会`, detail: [e.hit?.detail, e.hit?.label && `决议 #${e.id} 的复查条件：${e.hit.label}`].filter(Boolean).join("；") });
-    else if (e.event === "review-failed") out.push({ at: e.at, kind: "failed", auto: true, title: `#${e.id} ${e.symbol} 的复查没有开完`, detail: "台账已退回等待，下次收盘后检查会再试" });
+    else if (e.event === "review-failed") out.push({ at: e.at, kind: "failed", auto: true, title: `#${e.id} ${e.symbol} 的复查没有开完`, detail: "旧台账的历史事件，当前复评状态请查 ATW 议题看板。" });
     else if (e.event === "deferred") out.push({ at: e.at, kind: "deferred", auto: true, title: `#${e.id} ${e.symbol} 触发了，但今天开会次数到上限`, detail: "顺延到下一个交易日" });
   }
   for (const d of journal) {
@@ -288,11 +295,11 @@ export function collect(now = new Date()): Status {
     };
   });
 
-  const journal = loadJournal();
-  const symbols = [...new Set(journal.flatMap((e) => [e.symbol, ...e.triggers.flatMap((t) => t.all.flatMap((c) => (c.kind === "close" ? [c.symbol] : [])))]))];
+  const journal = loadArchive();
+  const watches = watchView();
+  const symbols = [...new Set(watches.open.flatMap((e) => [e.symbol, ...e.triggers.flatMap((t) => t.all.flatMap((c) => (c.kind === "close" ? [c.symbol] : [])))]))];
   const closes = Object.fromEntries(symbols.map((s) => [s, latestClose(s)]));
-  const open = journal
-    .filter((e) => e.status === "open")
+  const open = watches.open
     .map((e) => ({ ...e, lines: e.triggers.map((t) => lineState(t, closes, today)), lastClose: closes[e.symbol] }))
     .reverse();
   const since = now.getTime() - 3 * DAY;
@@ -300,8 +307,12 @@ export function collect(now = new Date()): Status {
   const closed = journal.filter((e) => !["open", "noted"].includes(e.status)).reverse().slice(0, 20);
 
   const logPath = join(ROOT, "journal", "watch-log.jsonl");
-  const events = existsSync(logPath) ? readEvents(readFileSync(logPath, "utf8")) : [];
-  const lastCheck = events.filter((e) => e.event === "check").at(-1)?.at;
+  const events: WatchEvent[] = [
+    ...(existsSync(logPath) ? readEvents(readFileSync(logPath, "utf8")) : []),
+    ...watches.checks.map((e) => ({ ...e, event: "check" })),
+    ...watches.events,
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  const lastCheck = watches.checks.at(-1)?.at;
   attachLive(open, events, now);
 
   const briefDir = join(ROOT, "reports", "briefs");
@@ -333,20 +344,20 @@ export function collect(now = new Date()): Status {
     return existsSync(join(ROOT, f)) ? f : undefined;
   };
   const activity = buildActivity(journal, events, briefInfo, recap);
-  const a = assess({ jobs, events, lastCheck }, now);
-  // a review only needs you when its advice changed (or it has no decision yet)
+  const a = assess({ jobs, events: watches.events, lastCheck }, now);
   const changed = recent.filter((r) => !r.change || r.change.changed);
-  if (a.level === "attention" && !changed.length) a.level = "ok";
+  const triggered = watches.events.filter((e) => e.event !== "intraday-alert" && Date.parse(e.at) >= since).length;
+  if (a.level !== "error") a.level = changed.length || triggered ? "attention" : "ok";
   const headline =
     a.level === "error"
       ? `需要处理：${a.problems.length} 个问题`
       : a.level === "attention"
-        ? `最近 3 天 ${changed.length} 次复查改了建议`
+        ? triggered ? `最近 3 天 ATW 触发 ${triggered} 次复评，进度见议题看板` : `最近 3 天 ${changed.length} 次复查改了建议`
         : `一切正常 · ${open.length} 条在等待复查${recent.length ? `（最近 ${recent.length} 次复查建议都没变）` : ""}`;
   const cal = loadCalendar();
   let scorecard: string | undefined;
   try {
-    scorecard = summarize(scoreAll(journal));
+    if (journal.length) scorecard = "旧台账 · " + summarize(scoreAll(journal));
   } catch {}
   return { scorecard, calendar: cal?.events, calendarFetched: cal?.fetched, generated: now.toISOString(), level: a.level, headline, problems: a.problems, jobs, open, recent, closed, events: events.slice(-12).reverse(), macro, briefDate, lastCheck, activity, results, week: weekOf(activity, now) };
 }
@@ -370,7 +381,7 @@ const until = (d: Date | undefined, now: number) => {
   return m < 60 ? `${m} 分钟后` : m < 1440 ? `${Math.round(m / 60)} 小时后` : `${Math.round(m / 1440)} 天后`;
 };
 const signed = (n: number) => `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}%`;
-const EVENT_NAME: Record<string, string> = { check: "收盘后检查", review: "触发，召集投委会", "review-failed": "复查没有完成", deferred: "超过每天上限，顺延", "intraday-alert": "盘中提醒", "intraday-review": "盘中越线，紧急召集投委会", "intraday-check": "盘中检查" };
+const EVENT_NAME: Record<string, string> = { "atw-hit": "ATW 盘后复评", "atw-intraday": "ATW 盘中复评", check: "收盘后检查", review: "触发，召集投委会", "review-failed": "复查没有完成", deferred: "超过每天上限，顺延", "intraday-alert": "盘中提醒", "intraday-review": "盘中越线，紧急召集投委会", "intraday-check": "盘中检查" };
 const JOB_NAME: Record<string, string> = { "after-close": "收盘后检查", brief: "开盘前简报", intraday: "盘中检查" };
 
 /** Shared distance scale for every card: ±SCALE % from the latest close, zero in the middle. */
@@ -480,11 +491,17 @@ export function episodes(activity: Activity[]): Episode[] {
     const steps = [{ ...c, title: c.title.replace(/^收盘后检查：/, "") }, ...[...inside, ...decisions].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))];
     [c, ...inside, ...decisions].forEach((a) => used.add(a));
     const t = inside.filter((a) => a.kind === "trigger").length;
-    out.push({ at: c.at, kind: "after-close", title: "收盘后值守", outcome: t ? `触发 ${t} 次 · 出了 ${decisions.length} 份决议` : "没有触发", hot: t > 0, steps });
+    const atw = inside.some((a) => a.source === "atw");
+    out.push({ at: c.at, kind: "after-close", title: "收盘后值守", outcome: atw ? `触发 ${t} 次 · 见 ATW 议题看板` : t ? `触发 ${t} 次 · 出了 ${decisions.length} 份决议` : "没有触发", hot: t > 0, steps });
     prev = end;
   }
   // an urgent review in market hours: the trigger and the decision it produced
   for (const t of asc.filter((a) => a.kind === "trigger" && a.intraday)) {
+    if (t.source === "atw") {
+      used.add(t);
+      out.push({ at: t.at, kind: "intraday", title: "盘中复评", outcome: "进度见 ATW 议题看板", hot: true, steps: [t] });
+      continue;
+    }
     const d = asc.find((a) => a.kind === "decision" && a.intraday && !used.has(a) && Date.parse(a.at) >= Date.parse(t.at) && Date.parse(a.at) - Date.parse(t.at) < 3600_000);
     [t, d].forEach((a) => a && used.add(a));
     out.push({ at: d?.at ?? t.at, kind: "intraday", title: "盘中紧急复查", outcome: d ? d.title.replace(/^投委会给出决议 /, "") : "会还没开完", hot: true, steps: d ? [t, d] : [t] });
@@ -569,6 +586,11 @@ export const dashboardPath = () => join(ROOT, "reports", "dashboard.html");
 export function writeDashboard(s = collect()): string {
   mkdirSync(join(ROOT, "reports"), { recursive: true });
   writeFileSync(dashboardPath(), renderHtml(s));
+  try {
+    writeBoard(ROOT);
+  } catch {
+    console.error("ATW 看板更新失败，原报告可能已过期。");
+  }
   try {
     writeScorecard();
   } catch {}

@@ -45,6 +45,14 @@ describe("health", () => {
     const events = [{ at: "2026-12-10T21:50:00Z", event: "review", id: 5, symbol: "ANT" }];
     expect(assess({ jobs: [job({})], events, lastCheck: "2026-12-10T21:55:00Z" }, now)).toMatchObject({ level: "attention", triggered: 1 });
   });
+  test("an earlier failure no longer reports an outage after a later successful review of the same decision", () => {
+    const events = [{ at: "2026-12-10T18:10:00Z", event: "review-failed", id: 8, symbol: "META" },
+      { at: "2026-12-10T21:50:00Z", event: "review", id: 8, symbol: "META" }];
+    const status = { jobs: [job({})], events, lastCheck: "2026-12-10T21:55:00Z" };
+    expect(assess(status, now).problems).toEqual([]);
+    events[1].id = 9;
+    expect(assess(status, now).problems[0]).toContain("#8 META");
+  });
   test("not installed, failed exit, failed review, stale check", () => {
     const a = assess(
       { jobs: [job({ installed: false }), job({ name: "brief", lastExit: "1" })], events: [{ at: "2026-12-10T21:50:00Z", event: "review-failed", id: 5, symbol: "ANT" }], lastCheck: undefined },

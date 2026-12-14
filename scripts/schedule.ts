@@ -7,7 +7,7 @@
  *   just schedule run        run the after-close job now (same script launchd runs)
  *
  * Jobs (weekdays, US Eastern, converted to this Mac's time zone at install):
- *   after-close 16:45  scripts/after-close.sh: update data → option volume → just watch
+ *   after-close 16:45  scripts/after-close.sh: update data → option volume → ATW after-close
  *   brief       08:45  scripts/brief.ts: the pre-open brief (notification only; 15 minutes after the 8:30 releases so FRED has them)
  *   intraday    10:30, 11:30 … 15:30  scripts/intraday.ts: hourly while the market is open (alerts; urgent reviews)
  *

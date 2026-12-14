@@ -1,0 +1,21 @@
+{
+  "caseId": "xyz-growth", "symbol": "XYZ", "period": "FY26Q2",
+  "ref": "example/calendar", "version": "1", "availableAt": "2026-06-30T12:00:00Z",
+  "scheduledAt": "2026-07-02T20:00:00Z",
+  "hypotheses": [
+    {
+      "metric": "growth", "thesis": "主营增长继续加速",
+      "currency": "USD", "unit": "%", "definition": "organic revenue YoY",
+      "supportAbove": 12, "invalidateBelow": 10,
+      "guidance": {
+        "ref": "example/Q1/p4", "version": "1", "availableAt": "2026-04-02T20:00:00Z",
+        "period": "FY26Q2", "currency": "USD", "unit": "%", "definition": "organic revenue YoY", "value": 14
+      }
+    },
+    {
+      "metric": "margin", "thesis": "剔除一次性收益后营业利润率仍提高",
+      "currency": "USD", "unit": "%", "definition": "recurring operating margin",
+      "supportAbove": 20, "invalidateBelow": 19
+    }
+  ]
+}

@@ -11,7 +11,7 @@ const draft = {
   symbol: "TEST", side: "long" as const, currency: "USD", entry: 100, stop: 95,
   quantity: 10, riskBudget: 50, holdingDays: 5, rationale: "固定输入下的研究依据和假设",
 };
-const review = fileURLToPath(new URL("../scripts/review.ts", import.meta.url));
+const review = fileURLToPath(new URL("../scripts/atw.ts", import.meta.url));
 const justfile = fileURLToPath(new URL("../justfile", import.meta.url));
 const start = ["--atw", "TEST", "-q", "固定方案", "--context", "固定背景"];
 const researchCalls = ["technical-analysis", "fundamental-analysis", "news-analysis"];
@@ -42,7 +42,25 @@ function fixture(symbol = draft.symbol) {
   const agentDir = join(root, "pi-agent");
   mkdirSync(agentDir);
   mkdirSync(join(root, "scripts"));
-  symlinkSync(review, join(root, "scripts", "review.ts"));
+  symlinkSync(review, join(root, "scripts", "atw.ts"));
+  const seed = join(root, "seed.ts");
+  writeFileSync(seed, `import { Database } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { parseAtwReviewArgs, pinInput, resumeLegacyReview } from "${import.meta.dir}/atw-review";
+import { reviewJobs } from "${import.meta.dir}/atw/roster";
+import { lastClosedDate } from "${import.meta.dir}/market-data";
+const root = process.cwd();
+const {input} = parseAtwReviewArgs(process.argv.slice(3));
+const pinned=pinInput(input, root, process.env);
+const roster=reviewJobs(root, input.symbol, [input.question,input.context].join(" "), lastClosedDate("yahoo","America/New_York", Date.now()));
+const id=crypto.randomUUID();
+const dir=".atw-review/"+id;
+mkdirSync(dir, {recursive:true});
+const db=new Database(dir+"/state.sqlite");
+db.exec("CREATE TABLE artifacts(stage TEXT PRIMARY KEY NOT NULL,payload TEXT NOT NULL)");
+db.run("INSERT INTO artifacts VALUES('input',?)",[JSON.stringify({...pinned,roster})]);
+db.close();
+process.exitCode=await resumeLegacyReview(id,root);`);
   writeFileSync(worker, `#!/usr/bin/env bun
 import { Database } from "bun:sqlite";
 import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
@@ -110,7 +128,7 @@ if (failure === "exit") process.exit(1);
     PI_CODING_AGENT_DIR: agentDir,
   };
   return {
-    root, env, ready, release,
+    root, env, ready, release, seed,
     setPiSettings(settings: Record<string, unknown>) {
       writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings));
     },
@@ -122,7 +140,8 @@ if (failure === "exit") process.exit(1);
       } finally { db.close(); }
     },
     run(args: string[], overrides: Record<string, string> = {}) {
-      const r = spawnSync("just", ["--no-dotenv", "--justfile", justfile, "--working-directory", root, "review", ...args], {
+      const [bin, ...cmd] = args[1]==="--resume" ? ["just","--no-dotenv","--justfile",justfile,"--working-directory",root,"atw","resume",...args.slice(2)] : [process.execPath, "--no-env-file", seed,...args];
+      const r = spawnSync(bin, cmd, {
         cwd: root, env: { ...env, ...overrides }, encoding: "utf8", timeout: 5_000,
       });
       if (r.error) throw r.error;
@@ -157,7 +176,7 @@ if (failure === "exit") process.exit(1);
 function runId(output: string): string {
   const id = output.match(/^ATW 运行：([a-f0-9-]+)$/m)?.[1];
   if (!id) throw new Error(`ATW 没有显示运行标识：${output}`);
-  expect(output).toContain(`just review --atw --resume ${id}`);
+  expect(output).toContain(`just atw resume ${id}`);
   return id;
 }
 
@@ -183,6 +202,8 @@ const comparisonQuestion = "评估 NVDA，并用 TSLA 作对比";
 test("ATW distinguishes explicit trade targets from comparison and background mentions", () => {
   for (const [question, other] of [
     [conflictingQuestion, "TSLA"],
+    ["请评估 TSLA 是否值得投资", "TSLA"],
+    ["请研究 TSLA 是否值得投资，核对资金情绪", "TSLA"],
     ["请评估 tsla 的做多方案", "TSLA"],
     ["买入 TSLA 吗？", "TSLA"],
     ["请评估 0700.HK 的做空计划", "0700.HK"],
@@ -204,7 +225,7 @@ test("ATW distinguishes explicit trade targets from comparison and background me
   }
 });
 
-test("just review --atw rejects an explicit conflict before a run is created or a worker is called", () => {
+test("legacy ATW checkpoint rejects an explicit conflict before a run is created or a worker is called", () => {
   const f = fixture();
   try {
     const rejected = f.run(["--atw", "NVDA", "-q", conflictingQuestion]);
@@ -216,7 +237,7 @@ test("just review --atw rejects an explicit conflict before a run is created or 
   } finally { f.close(); }
 });
 
-test("just review --atw keeps NVDA as the only target when TSLA is a comparison, including on resume", () => {
+test("legacy ATW checkpoint keeps NVDA as the only target when TSLA is a comparison, including on resume", () => {
   const f = fixture("NVDA");
   try {
     const first = f.run(["--atw", "NVDA", "-q", comparisonQuestion, "--context", "关注 TSLA 财报"], {
@@ -247,6 +268,26 @@ test("just review --atw keeps NVDA as the only target when TSLA is a comparison,
   } finally { f.close(); }
 });
 
+test("per-run ATW includes background-driven specialists and forwards their reports after resume", () => {
+  const f = fixture();
+  try {
+    const first = f.run(["--atw", "TEST", "-q", "核对方案", "--context", "核对期权和行业风险"], {
+      PI_MODEL: "fixture/model", FAIL_WORKER: "macro-strategy",
+    });
+    const id = runId(first.out);
+    expect(first.code).not.toBe(0);
+    const jobs = [...researchCalls, "sentiment-analysis", "macro-strategy"];
+    expect(callsOf(f)).toEqual(jobs);
+    const retry = f.run(resume(id), { RISK_APPROVAL: "success" });
+    expect(retry.code).toBe(0);
+    expect(callsOf(f)).toEqual([...jobs, "macro-strategy", "pi-run", ...reviewCalls, "decision"]);
+    for (const { phase, flags } of f.calls()) {
+      if (["pi-run", "red-team", "decision"].includes(phase))
+        for (const job of jobs) expect(flags.at(-1)).toContain(job + " fixture report");
+    }
+  } finally { f.close(); }
+});
+
 test("ATW rejects mismatched, incomplete and out-of-budget drafts", () => {
   expect(parseAtwDraft(`\`\`\`json\n${JSON.stringify(draft)}\n\`\`\``, "TEST")).toEqual(draft);
   for (const invalid of [{ ...draft, symbol: "WRONG" }, { ...draft, stop: 105 }, { ...draft, quantity: 11 }, { ...draft, holdingDays: 0 }, { ...draft, rationale: " " }]) {
@@ -260,7 +301,7 @@ test("ATW accepts the standalone no-proposal envelope, including fenced JSON", (
   expect(() => parseAtwDraft(JSON.stringify({ missing: "\x00" }), "TEST")).toThrow("非空理由");
 });
 
-test("just review --atw saves a no-proposal outcome and replays it without any workers", () => {
+test("legacy ATW checkpoint saves a no-proposal outcome and replays it without any workers", () => {
   const f = fixture();
   try {
     const first = f.run(start, { PI_MODEL: "fixture/model", DRAFT_OUTPUT: JSON.stringify({ missing: noProposalReason }) });
@@ -331,7 +372,7 @@ test("ATW does not report no proposal until its database insert succeeds", () =>
   } finally { f.close(); }
 });
 
-test("just review --atw saves a veto decision after both reviews without asking the chair to override it", () => {
+test("legacy ATW checkpoint saves a veto decision after both reviews without asking the chair to override it", () => {
   const f = fixture();
   try {
     const first = f.run(start, { REVIEW_MODEL: "openai" });
@@ -383,7 +424,7 @@ test("just review --atw saves a veto decision after both reviews without asking 
   } finally { f.close(); }
 });
 
-test("just review --atw resumes only missing work with its saved model after worker and draft failures", () => {
+test("legacy ATW checkpoint resumes only missing work with its saved model after worker and draft failures", () => {
   const f = fixture();
   try {
     const first = f.run(start, { PI_MODEL: "fixture/original", FAIL_WORKER: "fundamental-analysis" });
@@ -477,7 +518,7 @@ for (const { failed, name, stage, other, failure, error } of [
   { failed: "red-team", name: "反方审查员", stage: "redteam", other: "risk", failure: "malformed", error: "审查缺少有效的结论 JSON" },
   { failed: "risk-management", name: "风险经理", stage: "risk", other: "redteam", failure: "model-error", error: "未交付有效报告" },
 ]) {
-  test(`just review --atw retries only ${failed} after ${failure}`, () => {
+  test(`legacy ATW checkpoint retries only ${failed} after ${failure}`, () => {
     const f = fixture();
     try {
       const first = f.run(start, {
@@ -590,7 +631,7 @@ test("ATW never displays a decision whose insert failed", () => {
   } finally { f.close(); }
 });
 
-test("just review --atw pins the actual Pi default before any work and ignores default changes on resume", () => {
+test("legacy ATW checkpoint pins the actual Pi default before any work and ignores default changes on resume", () => {
   const f = fixture();
   try {
     f.setPiSettings({ defaultProvider: "fixture", defaultModel: "initial", enabledModels: ["other/model", "fixture/initial"] });
@@ -640,7 +681,7 @@ test("invalid ATW invocation or unknown run never calls an expert", () => {
 test("a competing process cannot advance an active run, and a killed process releases the lock", async () => {
   const f = fixture();
   f.setPiSettings({ defaultProvider: "fixture", defaultModel: "concurrency" });
-  const child = Bun.spawn([process.execPath, "--no-env-file", review, ...start], {
+  const child = Bun.spawn([process.execPath, "--no-env-file", f.seed, ...start], {
     cwd: f.root, env: { ...f.env, HOLD_WORKER: "fundamental-analysis" }, stdout: "pipe", stderr: "pipe",
   });
   const out = new Response(child.stdout).text();
@@ -673,7 +714,7 @@ test("a competing process cannot advance an active run, and a killed process rel
 
 test("an interrupted chair can be resumed without re-running research or reviews", async () => {
   const f = fixture();
-  const child = Bun.spawn([process.execPath, "--no-env-file", review, ...start], {
+  const child = Bun.spawn([process.execPath, "--no-env-file", f.seed, ...start], {
     cwd: f.root, env: { ...f.env, PI_MODEL: "fixture/decision", RISK_APPROVAL: "success", HOLD_WORKER: "decision" }, stdout: "pipe", stderr: "pipe",
   });
   const out = new Response(child.stdout).text();

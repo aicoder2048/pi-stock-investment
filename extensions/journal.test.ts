@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { clampDates, closeEntry, decisionChange, describe as say, earliestReview, stanceOf, formatEntry, loadJournal, parseConditions, recordDecision } from "./journal";
+import { clampDates, decisionChange, describe as say, earliestReview, stanceOf, formatEntry, loadJournal, parseConditions } from "./journal";
 
 const BLOCK = [
   "## 投委会决议",
@@ -50,35 +50,20 @@ describe("复查条件 block", () => {
   });
 });
 
-describe("journal store", () => {
-  const when = new Date("2026-12-09T22:00:00Z");
-  test("record, default expiry, supersede, keep when the block is missing, close", () => {
-    const root = mkdtempSync(join(tmpdir(), "journal-"));
-    try {
-      const a = recordDecision({ symbol: "spy", recommendation: "等待条件", question: "SPY 怎么做", answer: "## 投委会决议\n```复查条件\n收盘 > 745\n```", when, report: "reports/x.pdf" }, root);
-      expect(a).toMatchObject({ id: 1, symbol: "SPY", status: "open", expires: "2027-01-08", report: "reports/x.pdf" });
-      // a follow-up without a block: recorded as a note, the open item stays
-      const b = recordDecision({ symbol: "SPY", question: "那 700 呢", answer: "## 投委会决议（更新）\n加一句", when }, root);
-      expect(b.status).toBe("noted");
-      expect(loadJournal(root)[0].status).toBe("open");
-      // a new decision with a block supersedes open items of that symbol only
-      recordDecision({ symbol: "NVDA", question: "q", answer: "```复查条件\n收盘 < 128\n```", when }, root);
-      const c = recordDecision({ symbol: "SPY", question: "q", answer: "```复查条件\n收盘 < 680\n到期 2026-12-31\n```", when }, root);
-      const all = loadJournal(root);
-      expect(all.map((e) => [e.id, e.symbol, e.status])).toEqual([
-        [1, "SPY", "superseded"],
-        [2, "SPY", "superseded"],
-        [3, "NVDA", "open"],
-        [4, "SPY", "open"],
-      ]);
-      expect(c.expires).toBe("2026-12-31");
-      expect(closeEntry(3, "已卖出", root)?.status).toBe("closed");
-      expect(closeEntry(99, "x", root)).toBeUndefined();
-      expect(formatEntry(loadJournal(root)[3])).toContain("触发：SPY 收盘低于 680");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+test("historical journal remains readable without write or close commands", async () => {
+  const root = mkdtempSync(join(tmpdir(), "archived-journal-"));
+  try {
+    mkdirSync(join(root, "journal"));
+    const file = join(root, "journal/decisions.json");
+    const raw = JSON.stringify([{ id: 3, symbol: "SPY", created: "2026-12-09", status: "open", triggers: [], unparsed: [] }]);
+    writeFileSync(file, raw);
+    expect(formatEntry(loadJournal(root)[0])).toContain("#3 SPY");
+    const archive = await import("./journal");
+    for (const name of ["saveJournal", "recordDecision", "closeEntry", "default"]) expect(name in archive).toBe(false);
+    expect(readFileSync(file, "utf8")).toBe(raw);
+  } finally {
+    rmSync(root, {recursive:true, force:true});
+  }
 });
 
 describe("earliest review date", () => {

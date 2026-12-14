@@ -8,12 +8,11 @@
  *
  * File name: reports/<mmddyy>-<short-description>-<hhmmss>.pdf (local time), e.g.
  * reports/120926-NVDA-现在不抄底-222642.pdf. The description is the ticker plus the recommendation.
- * Urgent reviews in market hours (COMMITTEE_SESSION=intraday, set by scripts/review.ts --intraday)
+ * Urgent reviews in market hours (saveReport with intraday enabled)
  * go to reports/intraday/<mmddyy>-盘中-<ticker>-<recommendation>-<hhmmss>.pdf, titled 投委会盘中决议.
  *
  * On by default; /report off|on|status (per session). COMMITTEE_REPORT=off starts it off.
  * Works in interactive and -p mode. A failed render is reported, never thrown.
- * Every decision is also recorded in the decision journal (journal.ts), PDF on or off.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
@@ -21,7 +20,6 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { recordDecision } from "./journal";
 import { finalAnswer } from "./voice";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -166,20 +164,6 @@ export default function reportExtension(pi: ExtensionAPI) {
       } catch (err) {
         say(`投委会报告生成失败：${(err as Error).message}（/report off 可关闭）`, "warning");
       }
-    }
-    // the decision journal (journal.ts) is kept whether or not PDFs are on
-    try {
-      const symbol = findTicker(question, answer);
-      if (!symbol) return;
-      const entry = recordDecision({ symbol, recommendation: findRecommendation(answer), question, answer, when, report: rel, model });
-      say(
-        `已记入决议台账 #${entry.id}（${entry.symbol}）：` +
-          (entry.triggers.length ? `${entry.triggers.length} 个复查条件，${entry.expires} 后作废` : "没有程序能检查的复查条件") +
-          (entry.unparsed.length ? `；${entry.unparsed.length} 行无法解析，见 /journal` : ""),
-        "info",
-      );
-    } catch (err) {
-      say(`决议台账没有记上：${(err as Error).message}`, "warning");
     }
   });
 

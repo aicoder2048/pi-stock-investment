@@ -383,3 +383,50 @@ describe("red-team brief", () => {
     expect(text).toContain("BBBB");
   });
 });
+
+const validatorEnd = JSON.stringify({ type: "agent_end", messages: [
+  { role: "assistant", content: [{ type: "text", text: "validator summary" }] },
+] });
+
+test("committee accepts only one successful backtest matching the frozen rule", () => {
+  const plan = { symbol: "XYZ", strategy: "breakout", lookback: 20 };
+  const brief = "BT_PLAN " + JSON.stringify(plan);
+  const event = { type: "tool_execution_end", toolName: "bt_backtest", isError: false,
+    result: { details: { plan }, content: [{ type: "text", text: "actual metrics" }] } };
+  const stream = JSON.stringify(event);
+  const answer = (request: string, events: string) => parseWorkerEvents(events + "\n" + validatorEnd, request).report;
+  expect(answer(brief, stream)).toContain("actual metrics");
+  for (const [request, events] of [
+    ["unstructured", stream], [brief, ""], [brief, stream.replace("20", "21")],
+    [brief, stream.replace("false", "true")], [brief, stream + "\n" + stream],
+  ]) expect(answer(request, events)).toContain("无法验证");
+});
+
+test("a real tool receipt binds all effective defaults and the actual sample size", async () => {
+  const { default: register } = await import("./bt");
+  let tool: any;
+  register({ registerTool(t: any) { tool = t; } } as any);
+  const fetch = globalThis.fetch;
+  const rows = Array.from({ length: 100 }, (_, i) => [i * 14400000, 100, 101, 99, 100, 20, (i + 1) * 14400000 - 1]);
+  globalThis.fetch = Object.assign(async () => Response.json(rows), { preconnect: fetch.preconnect });
+  try {
+    const input = { symbol: "TESTUSDT", interval: "4h", strategy: "breakout", bars: 100, max_hold: 0 };
+    const plan = { ...input, side: "long", stop_atr: 1, target_r: 2, lookback: 20, cost_pct: 0.1 };
+    const result = await tool.execute("a", input, undefined, undefined, opts);
+    expect(result.details.plan).toEqual(plan);
+    const event = { type: "tool_execution_end", toolName: "bt_backtest", isError: false, result };
+    const read = (p: object) => parseWorkerEvents(JSON.stringify(event) + "\n" + validatorEnd, "BT_PLAN " + JSON.stringify(p)).report;
+    expect(read(plan)).toContain("机械判定");
+    expect(read(input)).toContain("无法验证");
+    expect(read({ ...plan, max_hold: 2 })).toContain("无法验证");
+    await expect(tool.execute("b", { ...input, bars: 120 }, undefined, undefined, opts)).rejects.toThrow("120");
+    await expect(tool.execute("c", { ...input, lookback: 3.5 }, undefined, undefined, opts)).rejects.toThrow("lookback");
+  } finally {
+    globalThis.fetch = fetch;
+  }
+});
+
+test("a missing validator response is a failed process", async () => {
+  const [r] = await convene([{ expert: "backtest", request: "NOFINAL" }], opts);
+  expect(r.result.ok).toBe(false);
+});

@@ -18,6 +18,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { type Bar, atr, loadSeries } from "./ta";
@@ -39,6 +40,7 @@ export interface Portfolio {
   positions: Position[];
   limits: Partial<Limits>;
   source: string;
+  portfolioHash?: string;
 }
 
 export interface Proposed {
@@ -183,6 +185,7 @@ export interface Info {
   currency: string;
   sector: string;
   nextEarnings?: string;
+  verifiedCurrency?: boolean;
 }
 
 async function info(sym: string, signal?: AbortSignal): Promise<Info> {
@@ -193,6 +196,7 @@ async function info(sym: string, signal?: AbortSignal): Promise<Info> {
     return {
       name: r.price?.shortName ?? sym,
       currency: r.price?.currency ?? "USD",
+      verifiedCurrency: !!r.price?.currency,
       sector: r.assetProfile?.sector ?? (qt === "ETF" ? ETF_SECTOR : "未知"),
       nextEarnings: r.calendarEvents?.earnings?.earningsDate?.[0]?.fmt,
     };
@@ -235,7 +239,8 @@ export function resolvePortfolio(p: Record<string, any>, cwd: string): Portfolio
       `portfolio.json 不存在（文件没有建立，不是读取失败）：用户没有登记持仓，按空仓处理。` +
         `请只传 account（任务书里的账户规模；任务书没给就用 100000）重新调用，把组合当成"只有这笔交易"评估。找过：${file}`,
     );
-  const data = JSON.parse(readFileSync(file, "utf8"));
+  const bytes = readFileSync(file);
+  const data = JSON.parse(bytes.toString("utf8"));
   if (!Array.isArray(data.positions)) throw new Error(`${file}：需要 positions 数组`);
   return {
     equity: num(data.account_equity, `${file} 的 account_equity`),
@@ -247,6 +252,7 @@ export function resolvePortfolio(p: Record<string, any>, cwd: string): Portfolio
     })),
     limits: data.limits ?? {},
     source: file,
+    portfolioHash: createHash("sha256").update(bytes).digest("hex"),
   };
 }
 
@@ -516,10 +522,22 @@ interface ToolSpec {
   label: string;
   description: string;
   params: Record<string, TSchema>;
-  run(p: Record<string, any>, cwd: string, signal?: AbortSignal): Promise<string>;
+  run(p: Record<string, any>, cwd: string, signal?: AbortSignal, details?: Record<string, unknown>): Promise<string>;
 }
 
 const tools: ToolSpec[] = [];
+
+function portfolioReceipt(p: Record<string, any>, pf: Portfolio, holdings: Holding[]) {
+  if (!pf.portfolioHash || !(pf.equity > 0) || Object.keys(p).some(k => k !== "proposed")) return;
+  const target = holdings.find(h => h.symbol === p.proposed?.symbol.toUpperCase());
+  if (!target) return;
+  const session = day(target.bars.at(-1)!.t);
+  if (holdings.some(h => !h.info.verifiedCurrency || h.info.currency !== "USD" ||
+    day(h.bars.at(-1)!.t) !== session || !(h.price > 0))) return;
+  const prices = holdings.map(h => [h.symbol, h.price]);
+  const pricesHash = createHash("sha256").update(JSON.stringify(prices)).digest("hex");
+  return { portfolioHash: pf.portfolioHash, day: session, close: target.price, currency: "USD", pricesHash };
+}
 
 // ============================================================================
 // rm_position_risk
@@ -542,10 +560,11 @@ tools.push({
     gap_tolerance: Type.Optional(Type.Number({ description: "最坏历史跳空最多亏几倍风险预算，默认 2" })),
     lookback_years: Type.Optional(Type.Number({ description: "跳空统计回看年数，默认 2" })),
   },
-  async run(p, cwd, signal) {
+  async run(p, cwd, signal, details) {
     const sym = String(p.symbol).toUpperCase();
     const side: 1 | -1 = p.side === "short" ? -1 : 1;
-    const equity = p.account !== undefined ? num(p.account, "account") : resolvePortfolio({}, cwd).equity;
+    const pf = resolvePortfolio(p.account !== undefined ? { account: p.account } : {}, cwd);
+    const equity = pf.equity;
     const crypto = isCrypto(sym);
     const years = p.lookback_years ?? 2;
     const bars = await daily(sym, Math.ceil(years * (crypto ? 365 : 252)) + 30, cwd, signal);
@@ -567,6 +586,11 @@ tools.push({
     const beyondStop = crypto ? 0 : g.filter((x) => -x * entry > stopDist).length;
 
     const adv = sizeAdvice(equity, riskPct, entry * fx, stop * fx, worstGap, p.gap_tolerance ?? 2);
+    if (details && pf.portfolioHash && inf.verifiedCurrency && equity > 0 &&
+      p.risk_pct === undefined && p.gap_tolerance === undefined && p.lookback_years === undefined) {
+      Object.assign(details, { portfolioHash: pf.portfolioHash, currency: inf.currency, day: day(lastBar.t),
+        close: lastBar.c, maxQuantity: Math.floor(adv.recommended) });
+    }
     const qty = p.quantity !== undefined ? Math.abs(num(p.quantity, "quantity")) : undefined;
     const notional = (q: number) => q * entry * fx;
     const adv20 = mean(bars.slice(-20).map((b) => b.c * b.v)) * fx;
@@ -670,7 +694,7 @@ tools.push({
     lookback_days: Type.Optional(Type.Number({ description: "相关性 / VaR 回看交易日数，默认 252" })),
     ...LIMIT_PARAMS,
   },
-  async run(p, cwd, signal) {
+  async run(p, cwd, signal, details) {
     const pf = resolvePortfolio(p, cwd);
     const l = limitsFor(pf, p);
     const lookback = p.lookback_days ?? 252;
@@ -721,6 +745,9 @@ tools.push({
       const baseQty = pf.positions.find((x) => x.symbol === sym)?.quantity ?? 0;
       const perUnit = prop.stop === undefined ? 0 : Math.abs(entry - prop.stop) * h.fx;
       const appr = maxApprovable(a1, idx, baseQty, prop.side === "short" ? -1 : 1, Math.abs(prop.quantity), l, perUnit, isCrypto(sym) ? 1e-4 : 1);
+      if (details && a1.dates.at(-1) === day(h.bars.at(-1)!.t)) {
+        Object.assign(details, portfolioReceipt(p, pf, a1.holdings), { maxQuantity: appr.qty });
+      }
       const notional = appr.qty * h.price * h.fx;
       out.push(
         `\n**最大可批准数量（组合限额，工具计算）：${qtyFmt(sym, appr.qty)}**（名义 ${usd(notional)}，占账户 ${pct(notional / pf.equity)}${perUnit ? `，到止损风险 ${usd(appr.qty * perUnit)}` : ""}）` +
@@ -767,7 +794,7 @@ tools.push({
   description:
     "压力测试：把当前持仓（可加上拟议交易）放进历史危机区间（2018 Q4 抛售、2020 新冠崩盘、2022 加息熊市）用真实价格重放，标的当时还没上市的用 β × 基准涨跌代理；再加假设冲击：美股 −10% / −20%（按对 SPY 的 β），加密货币 −30%（按对 BTC 的 β）。给出每个情景的组合亏损金额和占账户比例。",
   params: { ...PORTFOLIO_PARAMS, proposed: PROPOSED },
-  async run(p, cwd, signal) {
+  async run(p, cwd, signal, details) {
     const pf = resolvePortfolio(p, cwd);
     const positions = withProposed(pf.positions, p.proposed);
     if (!positions.length) throw new Error("组合里没有持仓");
@@ -813,6 +840,9 @@ tools.push({
     shock("假设：美股 −20%（按 β）", (h) => -0.2 * (bSpy.get(h.symbol) ?? 1));
     shock("假设：加密货币 −30%（按对 BTC 的 β）", (h) => -0.3 * (bBtc.get(h.symbol) ?? 0));
     const worst = scen.filter((s) => ok(s.pnl)).sort((a, b) => a.pnl - b.pnl)[0];
+    if (details && scen.every(s => ok(s.pnl))) {
+      Object.assign(details, portfolioReceipt(p, pf, holdings), { worstLoss: Math.max(0, -worst.pnl) });
+    }
     return (
       `## 压力测试：账户 ${usd(pf.equity)}\n持仓来源：${pf.source}${p.proposed ? `，含拟议交易 ${p.proposed.side === "short" ? "卖空" : "买入"} ${p.proposed.quantity} ${p.proposed.symbol}` : ""} · 获取于 ${today()}\n\n` +
       table(
@@ -850,8 +880,9 @@ export default function rmExtension(pi: ExtensionAPI) {
           }
         : {}),
       async execute(_id, params, signal, _onUpdate, ctx) {
-        const text = await spec.run(params as Record<string, any>, ctx.cwd, signal);
-        return { content: [{ type: "text", text }], details: {} };
+        const details = {};
+        const text = await spec.run(params as Record<string, any>, ctx.cwd, signal, details);
+        return { content: [{ type: "text", text }], details };
       },
     }),
   );

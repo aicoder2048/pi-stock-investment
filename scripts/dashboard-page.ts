@@ -122,8 +122,8 @@ function futureItem(s: Status, e: Ev, now: Date): PopItem {
   if (e.kind === "job") {
     const JOB: Record<string, [string, string]> = {
       简报: ["开盘前简报", "写今日简报：已公布宏观事件的结果、离触发线多远"],
-      值守: ["收盘后值守", "检查台账，触发了才开会；写收盘复盘（今天事件的数值和收盘涨跌）"],
-      盘中: ["盘中检查", "看价格线：越线发提醒；越过 2% 或碰到“盘中”线就紧急开会（每小时一次）"],
+      值守: ["收盘后值守", "检查复评条件，写收盘复盘"],
+      盘中: ["盘中检查", "检查价格线，按监控设置提醒或启动紧急复评"],
     };
     const [title, sub] = JOB[e.label] ?? [e.label, ""];
     return { when, title, tone: "run", sub };
@@ -316,7 +316,7 @@ export function renderHtml(s: Status): string {
       const fill = r.near !== undefined ? `<i class="dk-fill${near ? " hot" : ""}" style="left:${Math.min(50, xOf(r.near)).toFixed(1)}%;width:${Math.abs(xOf(r.near) - 50).toFixed(1)}%"></i>` : "";
       const fresh = recentBy.get(e.symbol);
       const nextTxt = next
-        ? `${next.timed ? `${dayWord(next.at, now)} ${hm(next.at)}` : `${md(next.at)}${next.estimate ? "（预估）" : ""}`} ${next.kind === "review" ? "复查，会召集投委会" : next.label}`
+        ? `${next.timed ? `${dayWord(next.at, now)} ${hm(next.at)}` : `${md(next.at)}${next.estimate ? "（预估）" : ""}`} ${next.kind === "review" ? "到期复查" : next.label}`
         : sm2(r.sm);
       const onDial = next && next.timed && next.at.getTime() < endOfWin;
       return `<div class="dk-stock${near ? " is-near" : ""}">
@@ -349,7 +349,7 @@ export function renderHtml(s: Status): string {
   const farRows = far
     .map((e) => {
       const tag = e.symbol ? `<span class="dk-chip">${esc(e.symbol)}</span>` : `<span class="dk-chip mute">${e.level === "高" ? "宏观 · 高" : "宏观"}</span>`;
-      const name = e.kind === "review" ? `${e.symbol} 复查，开会` : e.kind === "earnings" ? `${e.label}${e.estimate ? "（预估）" : ""}` : e.label;
+      const name = e.kind === "review" ? `${e.symbol} 到期复查` : e.kind === "earnings" ? `${e.label}${e.estimate ? "（预估）" : ""}` : e.label;
       return `<div class="dk-far ${e.tone}"><div class="dk-date"><b>${md(e.at)}</b><span>周${WEEK[e.at.getDay()]}</span></div><div class="dk-ft"><div class="dk-fn">${esc(name)}</div><div class="dk-fs">${tag}${e.timed ? `<span>${hm(e.at)}</span>` : "<span>时间未定</span>"}</div></div><span class="dk-rel">${relDays(e.at, now)}</span></div>`;
     })
     .join("");
@@ -413,7 +413,7 @@ export function renderHtml(s: Status): string {
         const short = q
           ? `${sym} 盘中${(a.detail ?? "").includes("跌破") ? "跌破" : "突破"} ${a.detail?.match(/(?:跌破|突破) ([\d.]+)/)?.[1]}，${hm(new Date(q.time))} 报价 ${px(q.price)}`
           : (a.detail ?? "").replace(/盘中(?:最低|最高) [\d.]+ (跌破|突破) ([\d.]+)，现价 ([\d.]+)（[^）]*）/, `盘中$1 $2，${hm(new Date(a.at))} 报价 $3`);
-        return { text: back ? `${short}，已回到线内；${when} 再看收盘。` : `${short}；${when} 收盘还在线外就开会。`, hot: when };
+        return { text: back ? `${short}，已回到线内；${when} 再看收盘。` : `${short}；${when} 收盘仍在线外时检查复评条件。`, hot: when };
       });
     if (close.length && macro)
       return close.map((r) => {
@@ -421,7 +421,7 @@ export function renderHtml(s: Status): string {
         const gap = `离触发线 ${Math.abs(r.near!).toFixed(1)}%`;
         return { text: `${dayWord(macro.at, now)} ${hm(macro.at)} 的 ${macro.label}，可能让 ${r.e.symbol} ${line}，${gap}。`, hot: gap, cite: cite(r) };
       });
-    if (review) return [{ text: `${dayWord(review.at, now)} ${hm(review.at)} ${review.symbol} 到复查日，值守会自动开会。`, hot: `${review.symbol} 到复查日` }];
+    if (review) return [{ text: `${dayWord(review.at, now)} ${hm(review.at)} ${review.symbol} 到复查日，进度见 ATW 看板。`, hot: `${review.symbol} 到复查日` }];
     if (top) return [{ text: `最近的触发线是 ${top.e.symbol}，还差 ${Math.abs(top.near!).toFixed(1)}%，暂时不用管。`, cite: cite(top) }];
     return [{ text: "在盯的决议只剩日期条件，到日子会自动复查。" }];
   })();
@@ -609,11 +609,11 @@ a.dk-pi:hover .dk-pgo{color:var(--ink)}
 .dk-et{white-space:nowrap}
 .dk-ago{color:var(--ink3);font-size:12px;text-align:right;grid-column:3;grid-row:1}
 .dk-ew{grid-column:2 / 4;grid-row:2;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
-@media (max-width:980px){.dk-main{grid-template-columns:1fr;max-height:none}.dk-col+.dk-col{border-left:0;border-top:1px solid var(--line)}.dk-center{min-height:420px}.dk-concl{white-space:normal}.dk-top{padding:16px}}
+@media (max-width:980px){.dk-meta{flex-wrap:wrap}.dk-main{grid-template-columns:1fr;max-height:none}.dk-col+.dk-col{border-left:0;border-top:1px solid var(--line)}.dk-center{min-height:420px}.dk-concl{white-space:normal}.dk-top{padding:16px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style></head><body>
 <header class="dk-top">
-  <div class="dk-meta"><span class="dk-brand">${LOGO}圆桌派<small>ROUNDTABLE PI</small></span><span class="dk-pill ${level}"><i></i>${esc(pill)}</span><span class="dk-clocks"><span>本地 <b data-tz="">--:--:--</b></span><span>美东 <b data-tz="America/New_York">--:--:--</b></span><span class="dk-mkt" data-days="${esc(JSON.stringify(Object.fromEntries([...marketDays(now.getFullYear()), ...marketDays(now.getFullYear() + 1)].map((d) => [d.date, d]))))}"></span></span><span class="dk-stamp">数据 ${esc(dayWord(now, now))} ${nowHm} · 只给建议，从不下单</span>${THEME_SWITCH}</div>
+  <div class="dk-meta"><span class="dk-brand">${LOGO}圆桌派<small>ROUNDTABLE PI</small></span><span class="dk-pill ${level}"><i></i>${esc(pill)}</span><a href="atw.html">ATW 议题 ↗</a><span class="dk-clocks"><span>本地 <b data-tz="">--:--:--</b></span><span>美东 <b data-tz="America/New_York">--:--:--</b></span><span class="dk-mkt" data-days="${esc(JSON.stringify(Object.fromEntries([...marketDays(now.getFullYear()), ...marketDays(now.getFullYear() + 1)].map((d) => [d.date, d]))))}"></span></span><span class="dk-stamp">数据 ${esc(dayWord(now, now))} ${nowHm} · 只给建议，从不下单</span>${THEME_SWITCH}</div>
   <div class="dk-slides">${slides}</div>${pager}
 </header>
 <div class="dk-ticker" aria-label="行情滚动条"><div class="dk-track"><div>${tickHtml}</div><div aria-hidden="true">${tickHtml}</div></div></div>

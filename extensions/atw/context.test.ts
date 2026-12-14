@@ -1,0 +1,163 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import example from "../../trading/examples/assessment.json";
+import { toCsv } from "../market-data";
+import { ask } from "./ask";
+import { hostBrief } from "./host";
+import { createContext, loadContext } from "./context";
+import { submission } from "./inputs";
+import { Ledger } from "./ledger";
+import { readBoard } from "./queries";
+
+const now = Date.parse("2026-03-30T23:00:00Z");
+let root: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "atw-context-"));
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+function prices() {
+  mkdirSync(join(root, "data"));
+  for (const symbol of ["NVDA", "SPY"]) {
+    const rows = Array.from({ length: 21 }, (_, i) => {
+      const date = new Date(Date.UTC(2026, 2, 2 + i + 2 * Math.floor(i / 5))).toISOString().slice(0, 10);
+      const c = symbol === "SPY" ? 100 - i : 100 + i + (i === 20 ? 10 : 0);
+      return { date, c, o: c, h: c, l: c, adj: c, v: 100 };
+    });
+    writeFileSync(join(root, "data", symbol + ".csv"), toCsv(rows));
+  }
+}
+
+test("automatic context keeps all returns, preserves auto alerts and gaps, and writes no brief", async () => {
+  prices();
+  const question = "研究 NVDA 财报";
+  let models = 0;
+  const model = async () => {
+    models++;
+    throw Error("unexpected model call");
+  };
+  const services = {
+    refreshPrices: async () => {},
+    gatherFundamentals: async () => ({ source: "fixture", earnings: "财报摘要", gaps: ["缺少现金流"], conflicts: ["营收不一致"] }),
+    disclosures: async () => [{ date: "2026-03-30", title: "公告", detail: "摘要", url: "https://example.com" }],
+    inspect: model,
+    summarize: model,
+  };
+  const context = await createContext(root, { question }, now, services);
+  expect(models).toBe(0);
+  expect(existsSync(join(root, ".atw-review/ledger.sqlite"))).toBeFalse();
+  expect(context.daily).toHaveLength(20);
+  expect(context.daily[0].day).toBe("2026-03-03");
+  expect(context.daily[0].stock).toBeCloseTo(0.01, 10);
+  expect(context.daily[0].spy).toBeCloseTo(-0.01, 10);
+  expect(context.daily.at(-1)?.stock).toBeCloseTo(11 / 119, 10);
+  expect(context.steps[0].moves).toEqual([context.daily.at(-1)!]);
+  expect(context.gaps).toEqual(["缺少现金流"]);
+  expect(context.conflicts).toEqual(["营收不一致"]);
+  const saved = loadContext(root, context.contextId);
+  expect(saved.daily).toEqual(context.daily);
+  expect(saved.brief.manager).toMatchObject({ gaps: context.gaps, conflicts: context.conflicts });
+  const automatic = await ask(root, { question, automatic: true }, now, model, services);
+  expect(context.steps).toEqual(automatic.steps);
+  expect(automatic.steps[0]).not.toHaveProperty("daily");
+});
+
+test("offline mode never calls a service and withholds stale daily returns", async () => {
+  prices();
+  let calls = 0;
+  const fail = async () => {
+    calls++;
+    throw Error("offline");
+  };
+  const services = { refreshPrices: fail, gatherFundamentals: fail, disclosures: fail, inspect: fail, summarize: fail };
+  const request = { question: "研究 NVDA 财报公告", local: true };
+  const fresh = await createContext(root, request, now, services);
+  expect(fresh.daily).toHaveLength(20);
+  const stale = await createContext(root, request, now + 86400000, services);
+  expect(calls).toBe(0);
+  expect(stale.daily).toEqual([]);
+  expect(stale.gaps).toHaveLength(3);
+  expect(loadContext(root, stale.contextId).brief.manager?.gaps).toEqual(stale.gaps);
+  expect(loadContext(root, fresh.contextId).daily).toHaveLength(20);
+});
+
+test("snapshot IDs cannot escape their directory, overwrite a file, or accept tampered content", async () => {
+  const request = { question: "研究 NVDA 行情", local: true };
+  const { contextId } = await createContext(root, request, now);
+  expect(contextId).toMatch(/^[0-9a-f]{64}$/);
+  const dir = join(root, ".atw-review/contexts");
+  const file = join(dir, contextId + ".json");
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect((await createContext(root, request, now)).contextId).toBe(contextId);
+  expect(() => loadContext(root, "../contexts/" + contextId)).toThrow();
+  const other = join(root, "other.json");
+  writeFileSync(other, readFileSync(file), { mode: 0o600 });
+  writeFileSync(file, "{}");
+  expect(() => loadContext(root, contextId)).toThrow();
+  await expect(createContext(root, request, now)).rejects.toThrow();
+  expect(readFileSync(file, "utf8")).toBe("{}");
+  rmSync(file);
+  symlinkSync(other, file);
+  expect(() => loadContext(root, contextId)).toThrow();
+});
+
+test("only reviewed checks for this case leave the ledger, and local display overrides stay out of snapshots", async () => {
+  let at = Date.parse(example.snapshot.asOf);
+  const path = join(root, ".atw-review/ledger.sqlite");
+  const ledger = new Ledger(path, () => at);
+  try {
+    writeFileSync(join(root, "portfolio.json"), "[]");
+    const input = submission({ ...example, question: "PRIVATE question" }, root, at);
+    const { runId, caseId } = ledger.submit(input);
+    const other = ledger.submit({ ...input, requestId: "other" });
+    const { decisionId } = await ledger.resume(
+      runId,
+      async () => ({
+        kind: "decision",
+        action: "approve",
+        quantity: 1,
+        reason: "PRIVATE reason",
+        draft: { side: "long", entry: 100, quantity: 1 },
+        risk: { maxApprovedQuantity: 1 },
+      }),
+      (s) => s.snapshot,
+    );
+    at = Date.parse("2026-07-13T22:00:00Z");
+    const revision = "local-revision";
+    const market = {
+      revision,
+      sessions: ["2026-07-06", "2026-07-07", "2026-07-08", "2026-07-09", "2026-07-10", "2026-07-13"],
+      closes: { XYZ: { "2026-07-13": 98 }, SPY: { "2026-07-13": 210 } },
+    };
+    ledger.score(market);
+    ledger.reflect({ decisionId, revision, horizon: 5, evidence: "PRIVATE", counterEvidence: "PRIVATE", nextCheck: "PRIVATE" });
+    const request = { local: true, question: "复盘 XYZ 决议", caseId };
+    await expect(createContext(root, { ...request, caseId: undefined }, at)).rejects.toThrow(/^[^\n]*--case[^\n]*$/);
+    const context = await createContext(root, request, at);
+    expect(context.pastChecks).toEqual([expect.stringContaining("方向超额为负")]);
+    const snapshot = loadContext(root, context.contextId);
+    expect(snapshot.feedback[0]).toMatchObject({ decisionId, revision });
+    expect(JSON.stringify(snapshot)).not.toContain("PRIVATE");
+    for (const secret of [caseId, decisionId!, revision, "PRIVATE"]) expect(JSON.stringify(context)).not.toContain(secret);
+    expect((await createContext(root, { ...request, caseId: other.caseId }, at)).pastChecks).toEqual([]);
+    expect(readBoard(path).briefs).toBeUndefined();
+    expect(JSON.stringify(await ask(root, request, at))).toContain("PRIVATE reason");
+    const draft = {
+      contextId: context.contextId,
+      symbol: "XYZ",
+      sources: [],
+      tasks: [],
+      gaps: ["缺少价格"],
+      conflicts: [],
+      stop: "资料不足",
+      synthesis: null,
+    };
+    expect(hostBrief(root, draft, at).manager?.feedback).toEqual(snapshot.feedback);
+    ledger.score({ ...market, revision: "correction" });
+    expect(() => hostBrief(root, draft, at)).toThrow("复盘问题已变化");
+  } finally {
+    ledger.db.close();
+  }
+});

@@ -1,0 +1,101 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { hostSchema } from "./atw/schemas";
+import { registerCommittee, runProcess } from "./committee";
+
+const project = fileURLToPath(new URL("../", import.meta.url));
+const cli = join(project, "scripts/atw.ts");
+const receipt = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
+const method = (name: string) => readFileSync(join(project, "skills", name), "utf8");
+
+export default function atwPi(pi: ExtensionAPI) {
+  registerResearch(pi, project);
+}
+
+export function registerResearch(pi: ExtensionAPI, root: string) {
+  registerCommittee(pi, true);
+  const contexts = new Map<string, string>();
+  const submitted = new Map<string, { symbol: string; id: string }>();
+  async function invoke(args: string[], signal?: AbortSignal, input?: string) {
+    const result = await runProcess("bun", [cli, ...args], { cwd: root, timeoutMs: 90000, signal, input });
+    if (!result.ok) throw Error(result.stderr.trim() || "ATW 研究服务未完成");
+    return JSON.parse(result.stdout);
+  }
+  pi.registerTool({
+    name: "atw_context",
+    label: "ATW 研究资料",
+    description: "开始单股研究。提供公开资料、复盘待查问题、专业方法和简报格式。请保留 contextId 与资料编号。local 只读取本地资料。",
+    parameters: Type.Object(
+      {
+        question: Type.String({ minLength: 1, maxLength: 2000 }),
+        local: Type.Optional(Type.Boolean()),
+        caseId: Type.Optional(Type.String({ pattern: "^[a-f0-9-]{36}$" })),
+      },
+      { additionalProperties: false },
+    ),
+    async execute(_id, args, signal, _update, ctx) {
+      const key = ctx.sessionManager.getSessionId();
+      submitted.delete(key);
+      contexts.delete(key);
+      const snapshot = await invoke(
+        ["context", ...(args.local ? ["--local"] : []), ...(args.caseId ? ["--case", args.caseId] : []), "--", args.question],
+        signal,
+      );
+      contexts.set(key, snapshot.contextId);
+      return receipt(
+        JSON.stringify({
+          ...snapshot,
+          methods: {
+            research: method("research-manager/SKILL.md"),
+            portfolio: method("portfolio-manager/SKILL.md").split("<!-- research:start -->")[1].split("<!-- research:end -->")[0],
+            delivery: method("trader-mode/references/brief.md"),
+          },
+        }),
+      );
+    },
+  });
+  pi.registerTool({
+    name: "atw_brief",
+    label: "ATW 校验与交付",
+    description: "按 atw_context 中的交付格式提交研究结果。程序先校验再保存，失败可修正重交。不得提交交易决议。",
+    parameters: hostSchema,
+    async execute(_id, args, signal, _update, ctx) {
+      const key = ctx.sessionManager.getSessionId();
+      submitted.delete(key);
+      if (contexts.get(key) !== args.contextId) throw Error("请先在本会话获取对应的研究资料。");
+      const result = await invoke(["brief", "-"], signal, JSON.stringify(args));
+      if (contexts.get(key) !== args.contextId) throw Error("本会话的研究资料已改变，请重新核查。");
+      if (result.saved && result.hasClose && result.answer && result.status !== "conflict") {
+        submitted.set(key, { symbol: result.symbol, id: result.briefId });
+        result.reviewCommand = "/atw-review " + result.symbol;
+      }
+      return receipt(JSON.stringify(result));
+    },
+  });
+  pi.registerCommand("atw-review", {
+    description: "正式评估本会话刚交付的简报。用 /atw-review NVDA，可加 --follow 设定第 5、20 个交易日复评。会调用模型。",
+    handler: async (args, ctx) => {
+      const [symbol, flag, ...extra] = args.trim().split(/\s+/);
+      const key = ctx.sessionManager.getSessionId();
+      const brief = submitted.get(key);
+      if (!brief || symbol.toUpperCase() !== brief.symbol || extra.length || (flag && flag !== "--follow")) {
+        ctx.ui.notify("请先在本会话交付对应股票的简报，再用 /atw-review 股票代码 [--follow]。", "error");
+        return;
+      }
+      submitted.delete(key);
+      ctx.ui.notify("ATW 正在评估 " + brief.symbol + "，仅供研究。", "info");
+      const result = await runProcess("bun", [cli, "review", brief.symbol, "--brief", brief.id, ...(flag ? [flag] : [])], {
+        cwd: root,
+        timeoutMs: 3600000,
+        env: ctx.model ? { PI_MODEL: ctx.model.provider + "/" + ctx.model.id, REVIEW_MODEL: "" } : undefined,
+      });
+      ctx.ui.notify(
+        [result.stdout.trim(), result.ok ? "" : result.stderr.trim() || "评估未完成"].filter(Boolean).join("\n"),
+        result.ok ? "info" : "error",
+      );
+    },
+  });
+}

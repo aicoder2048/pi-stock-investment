@@ -1,0 +1,17 @@
+{
+  "requestId": "xyz-growth-1",
+  "symbol": "XYZ",
+  "question": "事件后的趋势能否持续？",
+  "model": "example/model",
+  "direction": "long",
+  "benchmark": "SPY",
+  "rules": [{ "below": 95, "expires": "2026-08-31" }],
+  "snapshot": {
+    "asOf": "2026-07-06T21:00:00Z",
+    "validUntil": "2026-07-07T01:00:00Z",
+    "day": "2026-07-06",
+    "close": 100,
+    "benchmarkClose": 200,
+    "policy": { "currency": "USD", "maxRisk": 60, "sides": ["long"] }
+  }
+}

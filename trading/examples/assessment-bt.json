@@ -1,0 +1,22 @@
+{
+  "requestId": "nvda-breakout-demo-1",
+  "symbol": "NVDA",
+  "question": "复核日线收盘突破过去 20 根最高价的做多信号。只检验技术组件，实际草案价格另审。",
+  "model": "example/model",
+  "direction": "long",
+  "benchmark": "SPY",
+  "rules": [],
+  "backtest": {
+    "symbol": "NVDA", "interval": "1d", "bars": 2000, "strategy": "breakout",
+    "side": "long", "lookback": 20, "stop_atr": 1, "target_r": 2,
+    "max_hold": 10, "cost_pct": 0.05
+  },
+  "snapshot": {
+    "asOf": "2025-12-31T22:00:00Z",
+    "validUntil": "2026-01-01T00:00:00Z",
+    "day": "2025-12-31",
+    "close": 186.5,
+    "benchmarkClose": 681.9199829101562,
+    "policy": { "currency": "USD", "maxRisk": 60, "sides": ["long"] }
+  }
+}

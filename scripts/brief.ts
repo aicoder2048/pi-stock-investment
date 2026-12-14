@@ -4,10 +4,10 @@
  *   bun scripts/brief.ts          pre-open brief (launchd 08:30 ET; `just brief` by hand)
  *   bun scripts/brief.ts --close  after-close recap (scripts/after-close.sh, after the check)
  *
- *   - what the after-close check did last time (journal/watch-log.jsonl)
+ *   - what the after-close check did last time (ATW watch checks)
  *   - macro events released since the previous trading day (the brief) or today (the recap):
  *     the actual numbers from FRED and the day's close-to-close move (extensions/event-results.ts)
- *   - open items in the decision journal, with how far the latest close is from each price line
+ *   - open ATW watches, with how far the latest close is from each price line
  *   - high- and medium-importance macro events in the next 3 days (FRED key needed; skipped without)
  *
  * Written to reports/briefs/<date>.md (recap: <date>-close.md), each with an .html copy the
@@ -16,7 +16,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, loadJournal, type Entry } from "../extensions/journal";
+import { watchView } from "../extensions/atw/watch-view";
+import { describe, type Entry } from "../extensions/journal";
 import { releasedResults, renderResult, headlineOf, type EventResult } from "../extensions/event-results";
 import { tools as macroTools, eastern as etNow } from "../extensions/macro";
 import { prevTradingDay } from "../extensions/market-hours";
@@ -93,18 +94,18 @@ else if (import.meta.main) {
   const close = process.argv.includes("--close");
   const now = etNow();
   const today = now.day;
-  const open = loadJournal().filter((e) => e.status === "open");
+  const { open, checks } = watchView();
   const symbols = [...new Set(open.flatMap((e) => e.triggers.flatMap((t) => t.all.flatMap((c) => (c.kind === "close" ? [c.symbol] : [])))))];
   const closes: Closes = Object.fromEntries(symbols.map((s) => [s, latestClose(s)]));
 
   const parts = [close ? `# 收盘复盘 ${today}` : `# 今日简报 ${today}`, ""];
-  const logPath = join(ROOT, "journal", "watch-log.jsonl");
-  const check = existsSync(logPath) ? lastCheck(readFileSync(logPath, "utf8")) : undefined;
+  const latest = checks.at(-1);
+  const check = close && latest && eastern(latest.at).date !== today ? undefined : latest;
   parts.push(
     close ? "## 今天收盘后检查" : "## 上次收盘后检查",
     check
-      ? `${check.at.slice(0, 16).replace("T", " ")} UTC：${check.open} 条等待复查，${check.hits.length ? `触发 ${check.hits.map((i) => `#${i}`).join("、")}（新决议见 reports/）` : "没有触发"}`
-      : "还没有运行过（just watch）。",
+      ? `${check.at.slice(0, 16).replace("T", " ")} UTC：${check.open} 条等待复查，${check.hits.length ? `触发 ${check.hits.map((i) => `#${i}`).join("、")}（复评进度见 reports/atw.html）` : "没有触发"}`
+      : "尚无 ATW 盘后检查记录。",
     "",
   );
 

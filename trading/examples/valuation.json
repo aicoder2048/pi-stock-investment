@@ -1,0 +1,18 @@
+{
+  "caseId": "xyz-growth", "symbol": "XYZ", "version": "demo-1",
+  "price": {
+    "ref": "example/XYZ/close", "version": "1", "availableAt": "2026-07-06T21:00:00Z",
+    "currency": "USD", "unit": "per-share", "value": 100
+  },
+  "eps": {
+    "ref": "example/XYZ/trailing", "version": "1", "availableAt": "2026-07-02T20:06:00Z",
+    "currency": "USD", "unit": "per-share", "periodEnd": "2026-06-30",
+    "definition": "TTM diluted GAAP EPS", "value": 5
+  },
+  "years": 3, "requiredReturnBps": 1000, "exitPEs": [15, 20, 25],
+  "expectedGrowth": {
+    "ref": "example/XYZ/estimate", "version": "1", "availableAt": "2026-07-03T16:00:00Z",
+    "currency": "USD", "periodEnd": "2026-06-30", "definition": "TTM diluted GAAP EPS",
+    "years": 3, "unit": "annual-bps", "value": 1200
+  }
+}

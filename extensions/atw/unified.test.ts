@@ -1,0 +1,256 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { toCsv, lastClosedDate, YEARS } from "../market-data";
+import { readBoard } from "./queries";
+import { ask } from "./ask";
+
+let root: string;
+const symbol = "XYZ";
+const question = "XYZ 行情";
+const at = new Date();
+const day = lastClosedDate("yahoo", "America/New_York", +at);
+const rolePlan = { reason: "对照行业指数，优先验证共同因素", jobs: [{ expert: "macro", purpose: "核对行业指数与基准表现" }] };
+const point = { text: "行业影响仍待核查", refs: [1] };
+const synthesis = {
+  answer: point,
+  reason: point,
+  challenge: point,
+  next: point,
+  trace: {
+    driver: point,
+    hypotheses: ["行业", "市场"].map((name) => ({ name, support: "相对走势", against: "样本不足", test: "对照同业", refs: [1] })),
+    weights: [{ ref: 2, use: "保留" as const, why: "缺乏行业资料" }],
+  },
+};
+beforeEach(() => {
+  root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "atw-unified-"));
+  mkdirSync(join(root, "data/.meta"), { recursive: true });
+  const rows = [];
+  for (let d = new Date(day); rows.length < 21; d.setUTCDate(d.getUTCDate() - 1)) {
+    if (d.getUTCDay() % 6) rows.unshift({ date: d.toISOString().slice(0, 10), o: 100, c: 100, h: 101, l: 99, v: 100, adj: 100 });
+  }
+  for (const ticker of [symbol, "SPY"]) {
+    writeFileSync(join(root, "data", ticker + ".csv"), toCsv(rows));
+    writeFileSync(join(root, "data/.meta", ticker + ".json"), JSON.stringify({ years: YEARS, tz: "America/New_York" }));
+  }
+  writeFileSync(join(root, "portfolio.json"), JSON.stringify({ account_equity: 10000, positions: [] }));
+  writeFileSync(
+    join(root, "worker"),
+    `#!/usr/bin/env bun
+import {appendFileSync} from "node:fs";
+const [recipe,...args]=process.argv.slice(2);
+const p=args.at(-1);
+if (/^[-@]/.test(p)) throw Error("Pi argument parsed as flag or file");
+let result;
+if(recipe==="pi-run" && p.includes("研究经理首轮派工")) result=p.includes("空 jobs")?{reason:"研究简报已经覆盖行业对照",jobs:[]}:${JSON.stringify(rolePlan)};
+else if(recipe==="pi-run" && p.includes("做证据质检")) result={issues:[]};
+else if(recipe==="pi-run" && p.includes("仅提供研究判断")) result="只核查收盘方向";
+else if(recipe==="pi-run" && p.includes("你是 Portfolio Manager")) result=${JSON.stringify(synthesis)};
+else if(recipe==="pi-run" && p.includes("本阶段只起草")) result={symbol:"XYZ",currency:"USD",side:"long",entry:100,stop:98,quantity:5,holdingDays:5,riskBudget:10,rationale:"对照行业"};
+else if(recipe==="macro-strategy") result="行业观点";
+else if(recipe==="risk-management") result={symbol:"XYZ",verdict:"否决",reason:"组合风险",maxApprovedQuantity:0};
+else if(recipe==="red-team") result={symbol:"XYZ",verdict:"方案成立",reason:"通过核查"};
+else process.exit(7);
+appendFileSync("calls",JSON.stringify({recipe,p})+"\\n");
+console.log(JSON.stringify({type:"agent_end",messages:[{role:"assistant",stopReason:"stop",content:[{type:"text",text:typeof result==="string"?result:JSON.stringify(result)}]}]}));
+`,
+    { mode: 0o700 },
+  );
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+function command(...args: string[]) {
+  const result = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, "../../scripts", args.shift() + ".ts"), ...args], {
+    cwd: root,
+    env: {
+      PATH: process.env.PATH,
+      COMMITTEE_JUST: join(root, "worker"),
+      PI_MODEL: "fixture/model",
+      COMMITTEE_VOICE: "off",
+      COMMITTEE_REPORT: "off",
+      COMMITTEE_NOTIFY: "off",
+    },
+    timeout: 8000,
+  });
+  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
+}
+const calls = () =>
+  readFileSync(join(root, "calls"), "utf8")
+    .trim()
+    .split("\n")
+    .map((s) => JSON.parse(s) as { recipe: string; p: string });
+const board = () => readBoard(join(root, ".atw-review/ledger.sqlite"));
+test("Auto selects a specialist, transfers the exact brief to formal assessment and respects both reviews", () => {
+  const result = command("atw", "auto", question, "--review", "--follow");
+  expect(result.code, result.err + result.out).toBe(0);
+  const [item] = board().cases;
+  expect(item.briefId).toMatch(/^[0-9a-f]{64}$/);
+  expect(result.out).toContain(item.briefId!);
+  expect(board().briefs?.[0].manager?.planning?.source).toBe("ai");
+  expect(item.runs[0].planning).toMatchObject({ source: "ai", reason: "研究简报已经覆盖行业对照" });
+  expect(item.runs[0].roster).toEqual([]);
+  expect(item.runs[0]).toMatchObject({ action: "reject", quantity: 0, risk: "否决", redteam: "方案成立" });
+  expect(item.watches).toHaveLength(2);
+  const workers = calls();
+  expect(workers.filter((c) => c.recipe === "macro-strategy")).toHaveLength(1);
+  expect(workers.at(-1)!.p).toContain("行业观点");
+  expect(workers.at(-1)!.p).toContain(point.text);
+  const page = readFileSync(join(root, "reports/atw.html"), "utf8");
+  expect(page).toContain(rolePlan.reason);
+  expect(page).toContain("关联简报");
+  expect(command("atw", "resume", item.runs[0].id).code).toBe(0);
+  expect(calls()).toEqual(workers);
+}, 12000);
+test("Pi brief delivery and ATW review use the same ledger. A wrong target cannot call the team", () => {
+  const local = command("atw", "context", question, "--local");
+  expect(local.code, local.err).toBe(0);
+  const { contextId } = JSON.parse(local.out);
+  writeFileSync(
+    join(root, "brief.json"),
+    JSON.stringify({
+      contextId,
+      symbol,
+      sources: [],
+      tasks: [{ via: "host", purpose: "检查行业", expert: "macro", round: 1, finding: "会话内行业核对", refs: [1] }],
+      gaps: ["需核实原文"],
+      conflicts: [],
+      stop: "已核对",
+      synthesis,
+    }),
+  );
+  const receipt = command("atw", "brief", "brief.json");
+  expect(receipt.code, receipt.err).toBe(0);
+  const { briefId } = JSON.parse(receipt.out);
+  const wrong = command("atw", "review", "SPY", "--brief", briefId);
+  expect(wrong.code).not.toBe(0);
+  expect(existsSync(join(root, "calls"))).toBe(false);
+  const review = command("atw", "review", symbol, "--brief", briefId);
+  expect(review.code, review.err).toBe(0);
+  expect(board().cases).toHaveLength(1);
+  expect(board().cases[0].briefId).toBe(briefId);
+  expect(board().cases[0].watches).toHaveLength(0);
+  expect(calls().at(-1)!.p).toContain("会话内行业核对");
+  expect(calls().find((c) => c.recipe === "macro-strategy")!.p).not.toContain("会话内行业核对");
+  expect(readdirSync(join(root, ".atw-review")).some((s) => s.endsWith(".sqlite") && s !== "ledger.sqlite")).toBeFalse();
+  expect(existsSync(join(root, "journal"))).toBeFalse();
+}, 12000);
+test("manager can follow new evidence into another discipline and stops on repeated leads", async () => {
+  for (const repeat of [true, false]) {
+    const teams: string[] = [];
+    const brief = await ask(
+      root,
+      { question, automatic: true, experts: true },
+      +at,
+      async (tasks) =>
+        tasks.map((task) => {
+          teams.push(task.expert);
+          return {
+            task,
+            report: "独立意见" + task.expert,
+            toolCalls: [],
+            result: { ok: true, code: 0, stdout: "", stderr: "", timedOut: false, aborted: false, ms: 1 },
+          };
+        }),
+      {
+        generatePlan: async () => rolePlan,
+        refreshPrices: async () => {},
+        gatherFundamentals: async () => ({ source: "test" }),
+        inspect: async (_r, _q, steps) => [
+          {
+            kind: "gap",
+            expert: steps.length === 2 ? "news" : "sentiment",
+            text: repeat || steps.length === 2 ? "需查消息" : "核查期权",
+            refs: [steps.length],
+          },
+        ],
+        summarize: async () => {
+          throw Error("offline");
+        },
+      },
+    );
+    expect(teams).toEqual(repeat ? ["macro", "news"] : ["macro", "news", "sentiment"]);
+    expect(brief.manager?.tasks.map((t) => t.round)).toEqual(repeat ? [1, 2] : [1, 2, 3]);
+    expect(brief.manager?.status).toBe("limited");
+  }
+});
+
+test("Pi bridges context and checked delivery through Bun, and the user command binds the exact session and symbol", async () => {
+  const { registerResearch } = await import("../atw-pi");
+  const tools = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const messages: string[] = [];
+  registerResearch(
+    {
+      registerTool(t: any) {
+        tools.set(t.name, t);
+      },
+      registerCommand(n: string, c: any) {
+        commands.set(n, c);
+      },
+      on() {},
+    } as any,
+    root,
+  );
+  const ctx = {
+    sessionManager: { getSessionId: () => "session-1" },
+    model: { provider: "fixture", id: "model" },
+    ui: { notify: (text: string) => messages.push(text) },
+  };
+  expect([...tools.keys()]).toEqual(["convene_committee", "atw_context", "atw_brief"]);
+  const invoke = async (name: string, args: unknown) =>
+    JSON.parse((await tools.get(name).execute("test", args, undefined, undefined, ctx)).content[0].text);
+  await expect(invoke("convene_committee", { tasks: [{ expert: "risk", request: "test" }] })).rejects.toThrow("无权");
+  const { contextId, methods } = await invoke("atw_context", { question, local: true });
+  expect(methods.research).toContain("研究经理");
+  const brief = {
+    contextId,
+    symbol,
+    sources: [],
+    tasks: [{ via: "host", purpose: "检查行业", expert: "macro", round: 1, finding: "会话观点", refs: [1] }],
+    gaps: [],
+    conflicts: [],
+    stop: "调查结束",
+    synthesis,
+  };
+  await expect(invoke("atw_brief", { ...brief, symbol: "SPY" })).rejects.toThrow("标的");
+  const delivery = await invoke("atw_brief", brief);
+  expect(delivery.reviewCommand).toBe("/atw-review XYZ");
+  expect(board().cases).toHaveLength(0);
+  const review = commands.get("atw-review").handler;
+  const other = { ...ctx, sessionManager: { getSessionId: () => "other" } };
+  await expect(tools.get("atw_brief").execute("test", brief, undefined, undefined, other)).rejects.toThrow("本会话");
+  await review("XYZ", other);
+  await expect(invoke("atw_brief", { ...brief, symbol: "SPY" })).rejects.toThrow("标的");
+  await review("XYZ", ctx);
+  expect(messages.at(-1)).toContain("请先在本会话");
+  await invoke("atw_brief", brief);
+  await review("SPY", ctx);
+  expect(existsSync(join(root, "calls"))).toBeFalse();
+  const previous = { ...process.env };
+  try {
+    Object.assign(process.env, {
+      COMMITTEE_JUST: join(root, "worker"),
+      COMMITTEE_NOTIFY: "off",
+      COMMITTEE_VOICE: "off",
+      COMMITTEE_REPORT: "off",
+    });
+    await review("XYZ", ctx);
+    expect(board().cases[0]?.briefId, messages.join("\n")).toBe(delivery.briefId);
+    await review("XYZ", ctx);
+    expect(board().cases).toHaveLength(1);
+  } finally {
+    for (const key of ["COMMITTEE_JUST", "COMMITTEE_NOTIFY", "COMMITTEE_VOICE", "COMMITTEE_REPORT"]) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+}, 12000);
+
+test("Pi gets a literal PM prompt when the research skill starts with a Markdown bullet",()=>{
+  rmSync(join(root,"portfolio.json"));
+  const result=command("atw","review",symbol,"--local-prices");
+  expect(result.code,result.err).toBe(0);
+  expect(board().cases[0].runs[0].missing).toContain("只核查收盘方向");
+  expect(calls().at(-1)?.p).toContain("仅提供研究判断");
+});

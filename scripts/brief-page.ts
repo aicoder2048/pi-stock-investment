@@ -105,7 +105,7 @@ function stats(d: BriefData): string {
   const near = d.open.map((e) => ({ e, n: layoutEntry(e, d.closes).nearest })).filter((x) => x.n).sort((a, b) => Math.abs(a.n!.pct) - Math.abs(b.n!.pct))[0];
   const ev = d.results.length;
   const tiles = [
-    { k: d.kind === "close" ? "今天收盘后检查" : "上次收盘后检查", v: d.check ? (d.check.hits.length ? `触发 ${d.check.hits.length} 条` : "没有触发") : "还没运行", s: d.check ? `${hm(new Date(d.check.at))}（本地） · 看了 ${d.check.open} 条` : "just watch", hot: !!d.check?.hits.length },
+    { k: d.kind === "close" ? "今天收盘后检查" : "上次收盘后检查", v: d.check ? (d.check.hits.length ? `触发 ${d.check.hits.length} 条` : "没有触发") : "还没运行", s: d.check ? `${hm(new Date(d.check.at))}（本地） · 看了 ${d.check.open} 条` : "尚无 ATW 检查记录", hot: !!d.check?.hits.length },
     { k: "等待复查", v: `${d.open.length} 条`, s: nextDate ? `最近的复查日 ${md(nextDate)} ${weekday(nextDate)}` : "没有定好的复查日" },
     { k: "离触发线最近", v: near ? `${near.e.symbol} ${Math.abs(near.n!.pct).toFixed(1)}%` : "—", s: near ? `${near.n!.above ? "涨过" : "跌破"} ${px(near.n!.value)}` : "没有价格线", hot: !!near && Math.abs(near.n!.pct) < 3 },
     { k: d.kind === "close" ? "今天公布" : `${md(d.since)} 以来公布`, v: ev ? `${ev} 个宏观事件` : "没有", s: ev ? d.results.map((r) => shortName(r.event.name)).join("、") : "宏观日历里没有已公布的事件" },

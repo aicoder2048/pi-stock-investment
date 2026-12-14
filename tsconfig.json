@@ -21,6 +21,12 @@
   },
   "include": [
     "extensions/**/*.ts",
+    "scripts/atw.ts",
+    "scripts/atw.test.ts",
+    "scripts/atw-review.ts",
+    "scripts/atw-review.test.ts",
+    "scripts/atw-dashboard.test.ts",
+    "scripts/atw-markdown.test.ts",
     "scripts/backtest.ts",
     "scripts/backtest.test.ts"
   ]

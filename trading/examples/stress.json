@@ -1,0 +1,10 @@
+{
+  "portfolioId": "example", "currency": "USD", "ref": "example/portfolio",
+  "version": "1", "availableAt": "2026-07-02T20:00:00Z",
+  "holdings": [{"symbol": "XYZ", "valueCents": 100000}],
+  "proposals": [
+    {"id": "a", "symbol": "AAA", "valueCents": 40000, "riskCents": 3000},
+    {"id": "b", "symbol": "BBB", "valueCents": -20000, "riskCents": 3000}
+  ],
+  "remainingBudgetCents": 5000, "shockBps": -1000
+}
