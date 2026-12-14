@@ -106,13 +106,17 @@ export async function collectResearch(
   const historical = board.research.filter((s) => s.symbol === symbol && Date.parse(s.asOf) <= now);
   if (request.caseId && !candidates.length && !historical.some((s) => s.caseId === request.caseId))
     throw new Error("指定的议题与股票不匹配。");
-  if (candidates.length > 1) {
+  if (request.plan !== undefined && !topics.includes("backtest")) topics.push("backtest");
+  const multipleCases = candidates.length > 1;
+  if (multipleCases && (topics.includes("review") || topics.includes("backtest"))) {
     const choices = mode === "brief" ? "\n" + candidates.map((c) => c.id + " " + c.question).join("\n") : "";
     throw new Error("该股票有多个议题，请加 --case 编号选择。" + choices);
   }
-  const selected = candidates[0];
+  const selected = multipleCases ? undefined : candidates[0];
   const caseId = selected?.id ?? request.caseId;
-  const studies = historical.filter((s) => (caseId ? s.caseId === caseId : !board.cases.some((c) => c.id === s.caseId && c.closedAt)));
+  const studies = multipleCases
+    ? []
+    : historical.filter((s) => (caseId ? s.caseId === caseId : !board.cases.some((c) => c.id === s.caseId && c.closedAt)));
   const studyCases = new Set(studies.map((s) => s.caseId));
   if (!caseId && studyCases.size > 1 && topics.some((t) => t === "earnings" || t === "valuation")) {
     const choices = mode === "brief" ? "\n" + [...studyCases].join("\n") : "";
@@ -122,7 +126,6 @@ export async function collectResearch(
   let daily: Move[] = [];
   const localFindings = mode === "brief" ? new Map<number, string>() : undefined;
   const publicFacts: string[] = [];
-  if (request.plan !== undefined && !topics.includes("backtest")) topics.push("backtest");
   const automatic = request.automatic;
   const includeExperts = mode === "brief" && !!request.experts;
   let facts: Awaited<ReturnType<typeof services.gatherFundamentals>> | undefined;
