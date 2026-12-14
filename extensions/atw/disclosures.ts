@@ -1,9 +1,9 @@
-export type Disclosure = { date: string; title: string; url: string; detail: string };
-type Reader = (url: string, init: RequestInit) => Promise<Response>;
+export type Disclosure = { date: string; title: string; url: string; detail: string; availableAt?: string };
+export type Reader = (url: string, init: RequestInit) => Promise<Response>;
 const newsroom = "https://nvidianews.nvidia.com";
 const day = 86400000;
 
-function plain(text: string) {
+export function plain(text: string) {
   return text
     .replace(/<[^>]*>/g, " ")
     .replace(/&nbsp;/g, " ")
@@ -36,32 +36,50 @@ function releases(html: string): Disclosure[] {
   return out;
 }
 
-async function filings(symbol: string, now: number, signal: AbortSignal, read: Reader, agent: string): Promise<Disclosure[]> {
-  if (!/^[\x20-\x7e]+$/.test(agent) || !/[^\s@]+@[^\s@]+\.[^\s@]+/.test(agent)) return [];
+export async function boundedText(response: Response, limit = 1_048_576) {
+  if (!response.ok || !response.body || response.redirected) throw Error("source unavailable");
+  const decoder = new TextDecoder();
+  let text = "";
+  for await (const chunk of response.body) {
+    limit -= chunk.byteLength;
+    if (limit < 0) throw Error("size limit");
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+export async function filings(symbol: string, now: number, signal: AbortSignal, read: Reader, agent: string): Promise<Disclosure[]> {
+  if (!agent) return [];
+  if (!/^[\x20-\x7e]{1,200}$/.test(agent) || !/[^\s@]+@[^\s@]+\.[^\s@]+/.test(agent)) throw Error("invalid identity");
   const init: RequestInit = { signal, redirect: "error", headers: { "User-Agent": agent } };
   const index = await read("https://www.sec.gov/files/company_tickers.json", init);
-  if (!index.ok) return [];
-  const tickers = (await index.json()) as Record<string, { ticker: string; cik_str: number }>;
+  const tickers = JSON.parse(await boundedText(index, 3_000_000)) as Record<string, { ticker: string; cik_str: number }>;
   const ticker = symbol.replace(".", "-");
   const cik = Object.values(tickers).find((x) => x.ticker === ticker)?.cik_str;
   if (!cik || !Number.isSafeInteger(cik) || cik < 1 || cik > 9999999999) return [];
   const response = await read("https://data.sec.gov/submissions/CIK" + String(cik).padStart(10, "0") + ".json", init);
-  if (!response.ok) return [];
-  const issuer = (await response.json()) as { cik: string; tickers: string[]; filings: { recent: Record<string, string[]> } };
-  if (Number(issuer.cik) !== cik || !Array.isArray(issuer.tickers) || !issuer.tickers.includes(ticker)) return [];
+  const issuer = JSON.parse(await boundedText(response, 4_000_000)) as {
+    cik: string;
+    tickers: string[];
+    filings: { recent: Record<string, string[]> };
+  };
+  if (Number(issuer.cik) !== cik || !Array.isArray(issuer.tickers) || !issuer.tickers.includes(ticker)) throw Error("issuer mismatch");
   const r = issuer.filings.recent;
   const out: Disclosure[] = [];
   for (const [i, form] of r.form.entries()) {
     if (!/^(?:8-K|6-K|10-Q|10-K|20-F)(?:\/A)?$/.test(form)) continue;
     const accession = r.accessionNumber[i];
     const doc = r.primaryDocument[i];
-    const accepted = Date.parse(r.acceptanceDateTime?.[i] ?? "");
+    const time = r.acceptanceDateTime?.[i] ?? "";
+    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(time)) continue;
+    const accepted = Date.parse(time);
     const date = r.filingDate[i];
     if (!/^\d{10}-\d\d-\d{6}$/.test(accession) || !doc || !/^\w[\w.-]*\.html?$/i.test(doc) || !(accepted <= now)) continue;
     const items = r.items?.[i];
     const subject = items && /^[0-9., ]+$/.test(items) ? " · Item " + items : "";
     out.push({
       date,
+      availableAt: new Date(accepted).toISOString(),
       title: "SEC " + form + subject,
       url: "https://www.sec.gov/Archives/edgar/data/" + cik + "/" + accession.replaceAll("-", "") + "/" + doc,
       detail: "SEC EDGAR 申报索引，受理于 " + new Date(accepted).toISOString() + "。尚未核对正文，申报日可能晚于事件发生日。",
@@ -93,7 +111,7 @@ export async function disclosures(
   if (symbol === "NVDA") {
     const page = async (number: number) => {
       const res = await read(newsroom + "/news?c=21926&page=" + number, { signal, redirect: "error" });
-      return res.ok ? releases(await res.text()) : [];
+      return res.ok ? releases(await boundedText(res)) : [];
     };
     jobs.push(page(1), page(2), page(3));
   }

@@ -1,8 +1,17 @@
 import { createHash } from "node:crypto";
 import { COMMON_NAMES, parseRss, type Headline } from "../news";
+import { boundedText, type Reader } from "./disclosures";
+import { addEvidence } from "./event-evidence";
 
-export type MarketEvent = { key: string; category: string; title: string; url: string; published: string; source: string };
-type Reader = (url: string, init: RequestInit) => Promise<Response>;
+export type MarketEvent = {
+  key: string;
+  category: string;
+  title: string;
+  url: string;
+  published: string;
+  source: string;
+  evidence?: string;
+};
 
 const aliases: Record<string, string[]> = {
   NVDA: ["NVIDIA", "Jensen Huang"],
@@ -31,7 +40,7 @@ const topics: [string, RegExp][] = [
   ],
 ];
 const speculative =
-  /\?|\b(?:could|might|may|would|should|rumou?rs?|speculation|opinion|analysts?|preview|expected to|to report|to announce|to release|to post|to present|to testify|will report|will announce|ahead of|legal notice|investor alert|law firm|stock alert|what to expect|why|buy|sell|top stocks?|price target|explained)\b/i;
+  /\?|\b(?:could|might|may|would|should|rumou?rs?|speculation|opinion|doubts?|needs? to|no replacing|if necessary|here[’\x27]s what|preparing to|considers?|demands?|calls? for|outages?|analysts?|preview|expected to|to report|to announce|to release|to post|to present|to testify|will report|will announce|ahead of|legal notice|investor alert|law firm|stock alert|what to expect|why|buy|sell|top stocks?|price target|explained)\b/i;
 
 function subject(symbol: string, names: string[]) {
   const company = new RegExp("\\b(?:" + names.map((s) => s.replaceAll(".", "\\.")).join("|") + ")\\b", "i");
@@ -57,16 +66,8 @@ function articleUrl(link?: string) {
 }
 
 async function headlines(response: Response): Promise<Headline[]> {
-  if (!response.ok || !response.body) throw Error();
-  const decoder = new TextDecoder();
-  let xml = "",
-    bytes = 0;
-  for await (const chunk of response.body) {
-    bytes += chunk.length;
-    if (bytes > 1_048_576) throw Error();
-    xml += decoder.decode(chunk, { stream: true });
-  }
-  xml += decoder.decode();
+  const xml = await boundedText(response);
+  if (/<rss\b[^>]*>\s*<channel\s*\/>\s*<\/rss>/i.test(xml)) return [];
   if (!/<rss\b[^>]*>[\s\S]*<channel\b[^>]*>[\s\S]*<\/channel>\s*<\/rss>/i.test(xml)) throw Error();
   const items = parseRss(xml);
   if (/<item\b/.test(xml) && !items.some((item) => articleUrl(item.link))) throw Error();
@@ -76,10 +77,12 @@ async function headlines(response: Response): Promise<Headline[]> {
 export async function eventFeed(
   symbol: string,
   now: number,
-  read: Reader = fetch,
+  reader?: Reader,
+  official = reader === undefined ? { secAgent: process.env.SEC_USER_AGENT ?? "" } : undefined,
 ): Promise<{ events: MarketEvent[]; errors: string[] }> {
   if (!/^[A-Z][A-Z0-9]*(?:[.-][A-Z])?$/.test(symbol) || symbol.length > 12 || !Number.isFinite(now))
     return { events: [], errors: ["股票代码或检查时间无效"] };
+  const read = reader ?? fetch;
   const ticker = symbol.replace(".", "-");
   const names = [...(aliases[ticker] ?? []), COMMON_NAMES[ticker]].filter(Boolean);
   const matches = subject(symbol, names);
@@ -92,9 +95,7 @@ export async function eventFeed(
   const signal = AbortSignal.timeout(8_000);
   const results = await Promise.allSettled(
     feeds.map(async ([, url]) =>
-      headlines(
-        await read(url, { signal, redirect: "error", headers: { "User-Agent": "Mozilla/5.0 (Macintosh) pi-news-extension" } }),
-      ),
+      headlines(await read(url, { signal, redirect: "error", headers: { "User-Agent": "Mozilla/5.0 (Macintosh) pi-news-extension" } })),
     ),
   );
   const errors: string[] = [];
@@ -110,7 +111,7 @@ export async function eventFeed(
       const age = now - item.date.getTime();
       const title = plain(item.title);
       if (age < 0 || age > 72 * 3600000 || title.length > 260 || speculative.test(title)) continue;
-      const clauses = title.split(/;|\s(?:as|while|after|amid|versus|vs\.?)\s/i);
+      const clauses = title.split(/[;,]|\s(?:as|while|after|amid|versus|vs\.?)\s/i);
       const topic = topics.find(([, pattern]) => clauses.some((c) => matches(c) && pattern.test(c)));
       const url = articleUrl(item.link);
       if (!topic || !url || urls.has(url)) continue;
@@ -136,5 +137,6 @@ export async function eventFeed(
       });
     }
   }
+  if (official) await addEvidence(symbol, now, events, errors, read, official.secAgent, matches, names[0]);
   return { events: [...events.values()].sort((a, b) => b.published.localeCompare(a.published)).slice(0, 16), errors };
 }

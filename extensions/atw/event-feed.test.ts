@@ -110,3 +110,166 @@ test("hostile feed metadata stays plain text and oversized headlines are dropped
   expect(events).toHaveLength(1);
   expect(events[0]).toMatchObject({ title: "NVIDIA CFO resigns", source: "Wire" });
 });
+
+test("opinions, hypotheticals and unrelated testimony do not initiate reviews", async () => {
+  const titles = [
+    "Investor doubts DOJ will investigate Jensen Huang",
+    "NVIDIA needs to lower guidance",
+    "Rival CEO says there is no replacing Nvidia",
+    "Nvidia CEO if necessary will subpoena witnesses",
+    "Nvidia after Jensen Huang’s testimony. Here’s what I’m doing",
+    "NVIDIA preparing to oust CEO",
+    "Congress considers subpoena for Nvidia CEO",
+    "Nvidia funds research, public testifies in support",
+    "Jensen Huang testifies before Congress",
+  ];
+  const { events } = await eventFeed("NVDA", now, async () => rss(...titles.map((s, i) => item(s, String(i)))));
+  expect(events.map((e) => e.title)).toEqual(titles.slice(-1));
+  expect(await eventFeed("ANT", now, async () => new Response("<rss><channel/></rss>"))).toEqual({ events: [], errors: [] });
+});
+
+const noSec = { secAgent: "" };
+test("search only discovers official hearing links. Never fetch the headline, accept search snippets, or use future or unrelated pages", async () => {
+  const urls = [
+    "https://intelligence.house.gov/hearings/nvidia",
+    "https://www.banking.senate.gov/hearings/old",
+    "https://house.gov/news/future",
+    "https://house.gov/media/wrong",
+    "https://house.gov.evil.org/hearings/",
+    "http://house.gov/hearings/",
+    "https://user@house.gov/hearings/",
+    "https://house.gov/redirect?url=https://bad.com",
+    "https://house.gov/hearings/doc.pdf",
+    "https://house.gov/hearings/../private",
+  ];
+  const called: string[] = [];
+  const result = await eventFeed(
+    "NVDA",
+    now,
+    async (url, init) => {
+      expect(init.redirect).toBe("error");
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+      if (url.includes("duckduckgo")) {
+        expect(decodeURIComponent(url)).toContain("NVIDIA");
+        return new Response(
+          [...urls.slice(4), ...urls.slice(0, 4)]
+            .map((x) => '<a href="//duckduckgo.com/l/?uddg=' + encodeURIComponent(x) + '">untrusted snippet</a>')
+            .join(""),
+        );
+      }
+      if (url.endsWith("releases.xml")) return rss();
+      if (url.includes("google") || url.includes("yahoo"))
+        return rss(item("Jensen Huang testifies before Congress", "evil"), item("Another person testifies on Nvidia", "other"));
+      called.push(url);
+      const date = url.endsWith("old") ? "2025-12-13" : url.endsWith("future") ? "2026-12-15" : "2026-12-13";
+      const name = url.endsWith("wrong") ? "Microsoft" : "NVIDIA";
+      return new Response(
+        '<time datetime="' + date + '"></time><p>The committee hearing lists ' + name + " as a witness. " + "x".repeat(900) + "</p>",
+      );
+    },
+    noSec,
+  );
+  expect(called.sort()).toEqual(urls.slice(0, 4).sort());
+  expect(result.errors).toEqual([]);
+  const evidence = result.events[0].evidence!;
+  expect(evidence).toContain("原文节选");
+  expect(evidence).toContain(urls[0]);
+  expect(evidence).not.toContain("snippet");
+  expect(evidence.length).toBeLessThan(600);
+  expect(result.events[1].evidence).not.toContain("原文节选");
+});
+
+test("issuer releases independently trigger with exact times and safe article text only", async () => {
+  const base = "https://nvidianews.nvidia.com/news/";
+  const docs: string[] = [];
+  const result = await eventFeed(
+    "NVDA",
+    now,
+    async (url) => {
+      if (url.endsWith("releases.xml"))
+        return rss(
+          item("NVIDIA Reports Financial Results", base + "q1"),
+          item("NVIDIA Appoints CEO", base + "ceo", now - 1000),
+          item("NVIDIA Reports Earnings", base + "date-only").replace(/<pubDate>.*?<\/pubDate>/, "<pubDate>2026-12-14</pubDate>"),
+          item("NVIDIA Reports Earnings", base + "future", now + 1000),
+          item("NVIDIA Reports Earnings", base + "stale", now - 4 * 86400000),
+          item("NVIDIA Reports Earnings", "https://nvidia.example.org/news/evil"),
+          item("NVIDIA launches a new product", base + "marketing"),
+        );
+      if (!url.startsWith(base)) return rss();
+      docs.push(url);
+      return new Response(url.endsWith("q1") ? "<p>NVIDIA reported financial results for the first quarter.</p>" : "x".repeat(1100000));
+    },
+    noSec,
+  );
+  expect(docs).toEqual([base + "q1", base + "ceo"]);
+  expect(result.events).toHaveLength(2);
+  expect(result.events[0].evidence).toContain("原文节选 · NVIDIA 官方新闻室");
+  expect(result.events[1].evidence).toContain("官方索引");
+  expect(result.events[1].evidence).toContain("证据缺口");
+});
+
+test("only configured SEC receives identity. Accepted material filings trigger even without headlines", async () => {
+  const secAgent = "ATW research@example.org";
+  const hits: string[] = [];
+  const result = await eventFeed(
+    "MSFT",
+    now,
+    async (url, init) => {
+      const sec = url.includes(".sec.gov/");
+      expect(new Headers(init.headers).get("user-agent") === secAgent).toBe(sec);
+      if (!sec) return rss();
+      hits.push(url);
+      if (url.endsWith("tickers.json")) return Response.json({ "0": { ticker: "MSFT", cik_str: 123 } });
+      if (url.includes("submissions"))
+        return Response.json({
+          cik: "123",
+          tickers: ["MSFT"],
+          filings: {
+            recent: {
+              form: ["8-K", "8-K", "8-K"],
+              items: ["5.02", "8.01", "2.02"],
+              filingDate: Array(3).fill("2026-12-14"),
+              acceptanceDateTime: ["2026-12-14T12:00:00Z", "2026-12-14T12:00:00Z", "2026-12-14T22:00:00Z"],
+              accessionNumber: ["0000000123-26-000123", "0000000123-26-000124", "0000000123-26-000125"],
+              primaryDocument: ["a.htm", "b.htm", "c.htm"],
+            },
+          },
+        });
+      return new Response("<p>Item 5.02. The board appointed a new chief executive today.</p>");
+    },
+    { secAgent },
+  );
+  expect(hits).toHaveLength(3);
+  expect(result.events).toHaveLength(1);
+  expect(result.events[0].published).toBe("2026-12-14T12:00:00.000Z");
+  expect(result.events[0].evidence).toContain("原文节选 · SEC EDGAR");
+  expect(JSON.stringify(result)).not.toContain(secAgent);
+});
+
+test("optional search failures and absent SEC produce visible gaps without failing the job", async () => {
+  const result = await eventFeed(
+    "MSFT",
+    now,
+    async (url) => {
+      if (url.includes("duckduckgo")) throw Error("private");
+      return rss(item("Microsoft CEO testifies before Congress", "news"));
+    },
+    noSec,
+  );
+  expect(result.errors).toEqual([]);
+  expect(result.events[0].evidence).toContain("仅新闻标题");
+  expect(result.events[0].evidence).toContain("证据缺口");
+  expect(result.events[0].evidence).toContain("SEC 未配置");
+  const broken = await eventFeed(
+    "NVDA",
+    now,
+    async (url) => {
+      if (url.includes("nvidia.com") || url.includes("sec.gov")) throw Error("private");
+      return rss();
+    },
+    { secAgent: "ATW research@example.org" },
+  );
+  expect(broken.errors).toHaveLength(2);
+  expect(JSON.stringify([result, broken])).not.toContain("private");
+});
