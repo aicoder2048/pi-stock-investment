@@ -1,14 +1,6 @@
-/**
- * committee-board.ts — the investment committee's live dashboard (TUI widget), in Chinese.
- *
- * One card for the chair (portfolio manager, the orchestrator) on top, then one card per
- * expert worker in a grid. The roster comes from EXPERTS in committee.ts, so a new expert
- * shows up here without touching this file.
- *
- * Rendering is pure (state + width + theme → lines) so it can be tested. Widths are measured
- * with pi-tui's visibleWidth / truncateToWidth: Chinese characters take two terminal columns,
- * and a line wider than the terminal breaks the TUI.
- */
+// Pi renders the full ATW roster on request and cards for active research workers.
+import { researchExperts } from "./atw/schemas";
+import type { ExpertId } from "./committee";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 export type MemberStatus =
@@ -159,4 +151,41 @@ export function boardSummary(members: MemberState[], now = Date.now()): string {
   const done = members.filter((m) => m.role === "专家" && m.status === "done").length;
   const bad = members.filter((m) => m.role === "专家" && ["failed", "timeout", "cancelled"].includes(m.status)).length;
   return [done ? `✓ ${done} 位专家已交报告` : "", bad ? `✗ ${bad} 位失败` : ""].filter(Boolean).join(" · ") || "投委会待命";
+}
+
+export type CommitteePhase =
+  | { stage: "research" }
+  | { stage: "ready"; symbol: string; id: string }
+  | { stage: "blocked" | "assessing" | "finished" | "failed"; symbol: string };
+
+export function phaseLabel(phase: CommitteePhase): string {
+  switch (phase.stage) {
+    case "research": return "自主研究";
+    case "ready": return `${phase.symbol} 简报已保存 · /atw-review ${phase.symbol} 送审，可加 --follow 复评`;
+    case "blocked": return `${phase.symbol} 暂不能送审 · 请核查证据缺口与分歧`;
+    case "assessing": return `${phase.symbol} 正式评估中`;
+    case "finished": return `${phase.symbol} 评估已结束 · 结果见 ATW 看板`;
+    case "failed": return `${phase.symbol} 评估未完成 · 请查看错误提示`;
+  }
+}
+
+const reviewConditions: Record<Exclude<ExpertId, typeof researchExperts[number]>, string> = {
+  backtest: "有可重复规则时由回测引擎验证",
+  risk: "有方案后核查组合风险",
+  redteam: "有方案后独立审查反证",
+};
+
+export function rosterText(members: MemberState[], phase: CommitteePhase): string {
+  const research = members.filter((m) => researchExperts.some((id) => id === m.id));
+  return [
+    "圆桌派 · ATW 投委会 · trader-mode",
+    `当前阶段 · ${phaseLabel(phase)}`,
+    `★ ${members[0].name} PM（主席）· 权衡证据与分歧`,
+    "◆ 研究经理 RM · 组织研究与质检",
+    "研究团队 · 本会话按需召集",
+    ...research.map((m) => `  · ${m.name}  ${m.runs ? `${STATUS[m.status].label} · ${m.runs} 次` : "待命"}`),
+    "决策审查 · 仅在送审后按条件执行",
+    ...Object.entries(reviewConditions).map(([id, condition]) => `  · ${members.find((m) => id === m.id)!.name}  ${condition}`),
+    "直接输入研究问题 · /experts 查看进度 · /experts-grid 1-4 调整列数",
+  ].join("\n");
 }

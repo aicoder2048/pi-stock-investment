@@ -218,10 +218,17 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
   expect(delivery.reviewCommand).toBe("/atw-review XYZ");
   expect(board().cases).toHaveLength(0);
   const review = commands.get("atw-review").handler;
+  const roster = async (context = ctx) => {
+    await commands.get("experts").handler("", context);
+    return messages.at(-1)!;
+  };
+  expect(await roster()).toContain("/atw-review XYZ");
   const other = { ...ctx, sessionManager: { getSessionId: () => "other" } };
   await expect(tools.get("atw_brief").execute("test", brief, undefined, undefined, other)).rejects.toThrow("本会话");
+  expect(await roster(other)).not.toContain("/atw-review XYZ");
   await review("XYZ", other);
   await expect(invoke("atw_brief", { ...brief, symbol: "SPY" })).rejects.toThrow("标的");
+  expect(await roster()).not.toContain("/atw-review XYZ");
   await review("XYZ", ctx);
   expect(messages.at(-1)).toContain("请先在本会话");
   await invoke("atw_brief", brief);
@@ -235,10 +242,19 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
       COMMITTEE_VOICE: "off",
       COMMITTEE_REPORT: "off",
     });
-    await review("XYZ", ctx);
+    const pending = review("XYZ", ctx);
+    expect(await roster()).toContain("正式评估中");
+    await pending;
+    expect(await roster(), messages.at(-2)).toContain("评估已结束");
+    expect(await roster()).not.toContain("/atw-review XYZ");
     expect(board().cases[0]?.briefId, messages.join("\n")).toBe(delivery.briefId);
     await review("XYZ", ctx);
     expect(board().cases).toHaveLength(1);
+    await invoke("atw_brief", brief);
+    writeFileSync(join(root, "portfolio.json"), "{}");
+    await review("XYZ", ctx);
+    expect(await roster()).toContain("评估未完成");
+    expect(await roster()).not.toContain("/atw-review XYZ");
   } finally {
     for (const key of ["COMMITTEE_JUST", "COMMITTEE_NOTIFY", "COMMITTEE_VOICE", "COMMITTEE_REPORT"]) {
       if (previous[key] === undefined) delete process.env[key];

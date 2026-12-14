@@ -1,26 +1,5 @@
-/**
- * committee.ts — pi extension: the investment committee.
- *
- * Registers one tool, `convene_committee`, for the orchestrator (the portfolio manager).
- * Each task goes to an expert worker: a separate, fresh pi process started through a
- * justfile recipe in one-shot JSON mode. Workers run one after another (they share one
- * local model) and never see each other's reports, so their opinions stay independent.
- *
- * Workers only get their own domain tools (no bash / file tools, no MCP, no skills), and
- * every run is saved to committee-logs/ so each number in a report can be traced to a tool call.
- *
- * Env:
- *   COMMITTEE_TIMEOUT_S   per-expert timeout in seconds (default 900)
- *   COMMITTEE_THINKING    worker thinking level (default low)
- *   COMMITTEE_JUST        just binary (default "just"; tests point it at a fake)
- *
- * In the interactive TUI it also shows a live dashboard (committee-board.ts): the chair and
- * every expert as a card, with status, elapsed time, tool calls and the latest activity.
- * Commands: /experts (list the committee), /experts-grid N (expert columns).
- *
- * Load with: pi -e ./extensions/committee.ts --tools convene_committee
- */
-import {researchExperts} from "./atw/schemas";
+// Pi uses the ATW research tools. Formal review calls the worker functions directly.
+import { researchExperts } from "./atw/schemas";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -29,17 +8,16 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { boardSummary, briefTitle, isActive, renderBoard, seconds, type MemberState } from "./committee-board";
+import { boardSummary, briefTitle, isActive, renderBoard, seconds, phaseLabel, rosterText, type CommitteePhase, type MemberState } from "./committee-board";
 
 // ============================================================================
 // Expert roster — add a worker here and give it a justfile recipe
-// (it then shows up in convene_committee, the PM's tool description and the dashboard)
 // ============================================================================
 
 /** The orchestrator: shown on the dashboard, but not a worker that can be convened. */
 export const CHAIR = {
   name: "投资组合经理",
-  covers: "投委会主持：拆解问题、写任务书、召集专家、起草方案送风控、汇总决策",
+  covers: "权衡研究证据与分歧，送审后按条件拟定方案",
 };
 
 export interface Expert {
@@ -475,26 +453,26 @@ export function applyEvent(members: MemberState[], e: CommitteeEvent, now = Date
 // Registration
 // ============================================================================
 
-export default function committeeExtension(pi: ExtensionAPI) {
-  registerCommittee(pi,false);
+export default async function committeeExtension(pi: ExtensionAPI) {
+  const { default: atwPi } = await import("./atw-pi");
+  atwPi(pi);
 }
 
-export function registerCommittee(pi: ExtensionAPI, researchOnly:boolean) {
-  const available:readonly ExpertId[]=researchOnly?researchExperts:EXPERT_IDS;
-  const members = initialMembers().filter(m=>m.id==="chair" || available.some(id=>id===m.id));
-  // every report of this session; reports from runStart on belong to the current question
-  const history: TaskReport[] = [];
-  let runStart = 0;
-  const chair = members[0];
-  if(researchOnly) Object.assign(chair,{name:"研究经理",covers:"按证据派工、质检、交付 ATW 简报"});
+export function registerCommittee(pi: ExtensionAPI, getPhase: (sessionId: string) => CommitteePhase) {
+  const available: readonly ExpertId[] = researchExperts;
+  const sessions = new Map<string, MemberState[]>();
+  const team = (key: string) => {
+    if (!sessions.has(key)) sessions.set(key, initialMembers());
+    return sessions.get(key)!;
+  };
+  let activeSession: string | undefined;
   let gridCols: number | undefined;
-  let ui: any; // ExtensionUIContext of the interactive session, if any
   let tui: any; // set when the widget is first rendered
   let ticker: ReturnType<typeof setInterval> | undefined;
 
   const refresh = () => {
     tui?.requestRender?.();
-    const anyActive = members.some((m) => isActive(m.status));
+    const anyActive = activeSession && team(activeSession).some((m) => isActive(m.status));
     if (anyActive && !ticker) ticker = setInterval(() => tui?.requestRender?.(), 1000);
     if (!anyActive && ticker) {
       clearInterval(ticker);
@@ -503,10 +481,23 @@ export function registerCommittee(pi: ExtensionAPI, researchOnly:boolean) {
   };
 
   const showBoard = (ctx: any) => {
-    ui = ctx.ui;
+    const ui = ctx.ui;
+    const key = ctx.sessionManager.getSessionId();
+    const members = team(key);
+    activeSession = key;
     ui.setWidget("investment-committee", (t: any, theme: any) => {
       tui = t;
-      return { render: (width: number) => renderBoard(members, width, theme, { cols: gridCols }), invalidate() {} };
+      return {
+        render(width: number) {
+          const phase = phaseLabel(getPhase(key));
+          const live = members.filter((m) => m.role === "专家" && m.status === "running");
+          return [
+            truncateToWidth(theme.fg("accent", `ATW · ${phase}`), width),
+            ...renderBoard(live, width, theme, { cols: gridCols }),
+          ];
+        },
+        invalidate() {},
+      };
     });
     ui.setFooter((_t: any, theme: any) => ({
       invalidate() {},
@@ -525,49 +516,43 @@ export function registerCommittee(pi: ExtensionAPI, researchOnly:boolean) {
   pi.on("session_start", async (_e, ctx) => {
     if (!ctx.hasUI) return;
     showBoard(ctx);
-    const list = members.map((m) => `${m.role === "主持" ? "★" : "·"} ${m.name}（${m.role}）`).join("\n");
-    ctx.ui.notify(`${researchOnly?"ATW 研究团队已就位，直接输入研究问题。":"投委会已就位："}\n${list}\n\n/experts           查看成员与状态\n/experts-grid <1-4> 设置专家看板列数`, "info");
+    const key = ctx.sessionManager.getSessionId();
+    ctx.ui.notify(rosterText(team(key), getPhase(key)), "info");
   });
-  pi.on("before_agent_start", async (e: any) => {
-    runStart = history.length;
-    if (e.messageType === "user" && typeof e.prompt === "string") chair.task = `问题：${briefTitle(e.prompt)}`;
-  });
-  pi.on("agent_start", async () => {
-    Object.assign(chair, { status: "thinking", startedAt: Date.now(), toolCount: 0, activity: "阅读用户问题…", runs: chair.runs + 1 });
+  pi.on("session_shutdown", async () => {
+    activeSession = undefined;
     refresh();
   });
-  pi.on("tool_execution_start", async (e: any) => {
+  pi.on("agent_start", async (_event, ctx) => {
+    const [chair] = team(ctx.sessionManager.getSessionId());
+    Object.assign(chair, { status: "thinking", startedAt: Date.now(), toolCount: 0, runs: chair.runs + 1 });
+    refresh();
+  });
+  pi.on("tool_execution_start", async (e, ctx) => {
     if (e.toolName !== "convene_committee") return;
+    const [chair] = team(ctx.sessionManager.getSessionId());
     chair.status = "waiting";
     chair.toolCount++;
-    const names = ((e.args?.tasks ?? []) as Task[]).map((t) => EXPERTS[t.expert]?.name ?? t.expert);
-    chair.activity = `召集：${names.join("、")}`;
-    for (const t of (e.args?.tasks ?? []) as Task[]) {
-      const m = members.find((x) => x.id === t.expert);
-      if (m && m.status !== "running") Object.assign(m, { status: "idle", startedAt: undefined, toolCount: 0, activity: "排队中", task: briefTitle(t.request) });
-    }
     refresh();
   });
-  pi.on("tool_execution_end", async (e: any) => {
+  pi.on("tool_execution_end", async (e, ctx) => {
     if (e.toolName !== "convene_committee") return;
+    const [chair] = team(ctx.sessionManager.getSessionId());
     chair.status = "thinking";
-    chair.activity = "汇总专家报告…";
     refresh();
   });
-  pi.on("agent_end", async () => {
+  pi.on("agent_end", async (_event, ctx) => {
+    const [chair] = team(ctx.sessionManager.getSessionId());
     chair.lastMs = chair.startedAt !== undefined ? Date.now() - chair.startedAt : undefined;
-    Object.assign(chair, { status: "answered", startedAt: undefined, activity: researchOnly?"本轮研究会话已结束":"已给出投委会决议" });
+    Object.assign(chair, { status: "answered", startedAt: undefined });
     refresh();
   });
 
   pi.registerCommand("experts", {
-    description: "查看投委会成员（主持人和各位专家）及当前状态",
+    description: "查看 ATW 研究分工、实际出场次数与送审条件",
     handler: async (_args, ctx) => {
-      const lines = members.map((m) => {
-        const runs = m.role === "主持" ? `已主持 ${m.runs} 次` : `已出场 ${m.runs} 次`;
-        return `${m.name}（${m.role}，${runs}）：${m.covers}`;
-      });
-      ctx.ui.notify(lines.join("\n"), "info");
+      const key = ctx.sessionManager.getSessionId();
+      ctx.ui.notify(rosterText(team(key), getPhase(key)), "info");
     },
   });
   pi.registerCommand("experts-grid", {
@@ -592,29 +577,22 @@ export function registerCommittee(pi: ExtensionAPI, researchOnly:boolean) {
       `\n专家名单：\n${roster}\n` +
       "一次调用可以发多份任务书（同一位专家也可以收多份，例如不同品种）。追问时再调用一次，并把需要的上下文写进新任务书——专家不记得之前的对话。",
     promptSnippet: "Send task briefs to expert workers (" + available.join(", ") + ") and get their independent reports",
-    promptGuidelines: researchOnly ? ["只召集研究专家。正式评估、风控与反方审查由 ATW 另行执行。"] : [
-      "Use convene_committee for any market or investment analysis; you have no other way to get prices, indicators, financials or news.",
-      "In convene_committee task briefs, give each expert everything it needs (ticker, timeframe, purpose, position, risk limits): experts do not see the user's message or each other's reports.",
-      "Before recommending any trade, send the drafted plan (symbol, side, entry, stop, quantity, account size, holdings) to the risk expert in a separate convene_committee call; its approved quantity is a ceiling.",
-      "In that same call, also send the plan to the redteam expert. Write only the plan: the program appends this question's expert reports to its brief. Answer every objection in the decision.",
-    ],
+    promptGuidelines: ["只召集研究专家，任务书仅含公开资料。正式评估、风控与反方审查由 ATW 另行执行。"],
     parameters: Type.Object({
       tasks: Type.Array(
         Type.Object({
           expert: Type.Unsafe<ExpertId>({ type: "string", enum: available, description: "专家：" + available.join(" / ") }),
-          request: Type.String({ description: "任务书：品种（代码）、周期、目的、当前持仓、风险约束、需要回答的具体问题、需要的输出" }),
+          request: Type.String({ description: "公开任务书：股票代码、周期、目的、具体问题与需要的输出" }),
         }),
         { minItems: 1, maxItems: 6, description: "任务书列表，按顺序执行" },
       ),
     }),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     async execute(_id, params, signal, onUpdate, ctx) {
-      if (params.tasks.some(t=>!available.includes(t.expert))) throw Error("无权召集该角色");
+      const tasks = params.tasks;
+      if (tasks.some((t) => !available.includes(t.expert))) throw Error("无权召集该角色");
+      const members = team(ctx.sessionManager.getSessionId());
       const root = projectDir(ctx.cwd);
-      // the red team reviews the original reports of this question (or of the previous one,
-      // when a follow-up convenes it directly)
-      const basis = history.length > runStart ? history.slice(runStart) : history;
-      const tasks = (params as { tasks: Task[] }).tasks.map((t) => (t.expert === "redteam" ? { ...t, request: withReports(t.request, basis) } : t));
       const progress = () =>
         onUpdate?.({
           content: [{ type: "text", text: boardSummary(members) }],
@@ -633,7 +611,6 @@ export function registerCommittee(pi: ExtensionAPI, researchOnly:boolean) {
           if (e.kind !== "writing") progress();
         },
       });
-      history.push(...reports);
       const text = formatReports(reports);
       const allFailed = reports.every((r) => !r.result.ok);
       const details = {
@@ -669,4 +646,5 @@ export function registerCommittee(pi: ExtensionAPI, researchOnly:boolean) {
       return new Text(header + "\n\n" + theme.fg("muted", c?.type === "text" ? c.text : ""), 0, 0);
     },
   });
+  return refresh;
 }

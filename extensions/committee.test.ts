@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import committeeExtension, { applyEvent, defaultConcurrency, expertChains, withReports, cleanReport, convene, describeArgs, EXPERTS, formatReports, initialMembers, parseWorkerEvents, runProcess, WORKER_FLAGS, workerLineEvent, type CommitteeEvent } from "./committee";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { boardSummary, briefTitle, renderBoard, renderCard, workerColumns } from "./committee-board";
+import { boardSummary, briefTitle, renderBoard, renderCard, rosterText, workerColumns } from "./committee-board";
 
 // A fake `just`: prints the recipe and the prompt (last argument).
 // Prompts containing SLOW sleep; FAIL exits 1; STDIN reads stdin (must not hang).
@@ -37,8 +37,10 @@ beforeAll(() => {
   process.env.COMMITTEE_TIMEOUT_S = "2";
 });
 afterAll(() => {
-  process.env.COMMITTEE_JUST = saved.j;
-  process.env.COMMITTEE_TIMEOUT_S = saved.t;
+  if (saved.j === undefined) delete process.env.COMMITTEE_JUST;
+  else process.env.COMMITTEE_JUST = saved.j;
+  if (saved.t === undefined) delete process.env.COMMITTEE_TIMEOUT_S;
+  else process.env.COMMITTEE_TIMEOUT_S = saved.t;
 });
 
 const opts = { cwd: dir, checkOllama: false };
@@ -172,15 +174,52 @@ describe("runProcess", () => {
 });
 
 describe("registration", () => {
-  test("registers exactly one tool, convene_committee, listing every expert", () => {
-    const tools: { name: string; description: string }[] = [];
-    const commands: string[] = [];
-    const events: string[] = [];
-    committeeExtension({ registerTool: (t: any) => tools.push(t), registerCommand: (n: string) => commands.push(n), on: (e: string) => events.push(e) } as any);
-    expect(tools.map((t) => t.name)).toEqual(["convene_committee"]);
-    for (const id of Object.keys(EXPERTS)) expect(tools[0].description).toContain(id);
-    expect(commands).toEqual(["experts", "experts-grid"]);
-    expect(events).toContain("session_start");
+  test("both Pi entry points show one ATW team and restrict dispatch to research", async () => {
+    const welcome: string[] = [];
+    for (const load of [committeeExtension, (await import("./atw-pi")).default]) {
+      const tools = new Map<string, any>();
+      const commands = new Map<string, any>();
+      const events = new Map<string, any>();
+      const messages: string[] = [];
+      let widget!: { render(width: number): string[] };
+      await load({
+        registerTool: (t: any) => tools.set(t.name, t),
+        registerCommand: (name: string, command: any) => commands.set(name, command),
+        on: (name: string, callback: any) => events.set(name, callback),
+      } as any);
+      const ctx = {
+        sessionManager: { getSessionId: () => "first" },
+        hasUI: true,
+        ui: {
+          setWidget: (_name: string, factory: any) => { widget = factory({}, plain); },
+          setFooter() {},
+          notify: (text: string) => messages.push(text),
+        },
+      };
+      await events.get("session_start")({}, ctx);
+      welcome.push(messages[0]);
+      await commands.get("experts").handler("", ctx);
+      for (const text of messages) {
+        for (const word of ["投资组合经理", "主席", "研究经理", "研究团队", "决策审查", "ATW", "trader-mode", "自主研究", "回测引擎", "方案"]) {
+          expect(text).toContain(word);
+        }
+        for (const expert of Object.values(EXPERTS)) expect(text).toContain(expert.name);
+        expect(text).not.toContain("已给出投委会决议");
+      }
+      const narrow = widget.render(40);
+      expect(narrow.length).toBeLessThanOrEqual(6);
+      for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(40);
+      expect(narrow.join("\n")).toContain("自主研究");
+      expect([...tools.keys()]).toEqual(["convene_committee", "atw_context", "atw_brief"]);
+      expect(commands.has("atw-review")).toBeTrue();
+      const dispatch = tools.get("convene_committee");
+      const roles = dispatch.parameters.properties.tasks.items.properties.expert.enum;
+      expect(roles.slice().sort()).toEqual(["fundamental", "macro", "news", "sentiment", "technical"]);
+      for (const expert of ["risk", "redteam", "backtest"]) {
+        await expect(dispatch.execute("test", { tasks: [{ expert, request: "test" }] }, undefined, undefined, ctx)).rejects.toThrow("无权");
+      }
+    }
+    expect(welcome[0]).toBe(welcome[1]);
   });
 
   test("every expert's recipe exists in the justfile and points at real files", () => {
@@ -275,6 +314,9 @@ describe("dashboard", () => {
     applyEvent(m, { kind: "start", index: 0, task }, 1000);
     const t = m.find((x) => x.id === "technical")!;
     expect(t).toMatchObject({ status: "running", startedAt: 1000, task: "BTCUSDT", runs: 1 });
+    const running = rosterText(m, { stage: "research" });
+    expect(running).toContain("技术分析师  分析中 · 1 次");
+    expect(running).toContain("新闻分析师  待命");
     expect(boardSummary(m, 38_000)).toBe("● 技术分析师 分析中 37秒");
     applyEvent(m, { kind: "tool", index: 0, task, call: "ta_macd(BTCUSDT; 1d)" });
     expect(t).toMatchObject({ toolCount: 1, activity: "ta_macd(BTCUSDT; 1d)" });
@@ -282,6 +324,7 @@ describe("dashboard", () => {
     applyEvent(m, { kind: "end", index: 0, task, report } as CommitteeEvent);
     expect(t).toMatchObject({ status: "done", startedAt: undefined, lastMs: 54_000 });
     expect(boardSummary(m)).toBe("✓ 1 位专家已交报告");
+    expect(rosterText(m, { stage: "research" })).toContain("技术分析师  已交报告 · 1 次");
   });
 
   test("convene reports live events for every expert in order", async () => {

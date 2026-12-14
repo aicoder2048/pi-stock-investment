@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { hostSchema } from "./atw/schemas";
 import { registerCommittee, runProcess } from "./committee";
+import type { CommitteePhase } from "./committee-board";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const cli = join(project, "scripts/atw.ts");
@@ -16,9 +17,13 @@ export default function atwPi(pi: ExtensionAPI) {
 }
 
 export function registerResearch(pi: ExtensionAPI, root: string) {
-  registerCommittee(pi, true);
   const contexts = new Map<string, string>();
-  const submitted = new Map<string, { symbol: string; id: string }>();
+  const phases = new Map<string, CommitteePhase>();
+  const refresh = registerCommittee(pi, (key) => phases.get(key) ?? { stage: "research" });
+  function update(key: string, phase: CommitteePhase) {
+    phases.set(key, phase);
+    refresh();
+  }
   async function invoke(args: string[], signal?: AbortSignal, input?: string) {
     const result = await runProcess("bun", [cli, ...args], { cwd: root, timeoutMs: 90000, signal, input });
     if (!result.ok) throw Error(result.stderr.trim() || "ATW 研究服务未完成");
@@ -38,12 +43,14 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
     ),
     async execute(_id, args, signal, _update, ctx) {
       const key = ctx.sessionManager.getSessionId();
-      submitted.delete(key);
+      const opening = { stage: "research" } as const;
+      update(key, opening);
       contexts.delete(key);
       const snapshot = await invoke(
         ["context", ...(args.local ? ["--local"] : []), ...(args.caseId ? ["--case", args.caseId] : []), "--", args.question],
         signal,
       );
+      if (phases.get(key) !== opening) throw Error("本会话的研究资料已改变，请重新核查。");
       contexts.set(key, snapshot.contextId);
       return receipt(
         JSON.stringify({
@@ -64,13 +71,16 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
     parameters: hostSchema,
     async execute(_id, args, signal, _update, ctx) {
       const key = ctx.sessionManager.getSessionId();
-      submitted.delete(key);
+      const checking = { stage: "research" } as const;
+      update(key, checking);
       if (contexts.get(key) !== args.contextId) throw Error("请先在本会话获取对应的研究资料。");
       const result = await invoke(["brief", "-"], signal, JSON.stringify(args));
-      if (contexts.get(key) !== args.contextId) throw Error("本会话的研究资料已改变，请重新核查。");
+      if (phases.get(key) !== checking) throw Error("本会话的研究资料已改变，请重新核查。");
       if (result.saved && result.hasClose && result.answer && result.status !== "conflict") {
-        submitted.set(key, { symbol: result.symbol, id: result.briefId });
+        update(key, { stage: "ready", symbol: result.symbol, id: result.briefId });
         result.reviewCommand = "/atw-review " + result.symbol;
+      } else {
+        update(key, { stage: "blocked", symbol: result.symbol });
       }
       return receipt(JSON.stringify(result));
     },
@@ -80,18 +90,20 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
     handler: async (args, ctx) => {
       const [symbol, flag, ...extra] = args.trim().split(/\s+/);
       const key = ctx.sessionManager.getSessionId();
-      const brief = submitted.get(key);
-      if (!brief || symbol.toUpperCase() !== brief.symbol || extra.length || (flag && flag !== "--follow")) {
+      const brief = phases.get(key);
+      if (brief?.stage !== "ready" || symbol.toUpperCase() !== brief.symbol || extra.length || (flag && flag !== "--follow")) {
         ctx.ui.notify("请先在本会话交付对应股票的简报，再用 /atw-review 股票代码 [--follow]。", "error");
         return;
       }
-      submitted.delete(key);
+      const pending = { stage: "assessing", symbol: brief.symbol } as const;
+      update(key, pending);
       ctx.ui.notify("ATW 正在评估 " + brief.symbol + "，仅供研究。", "info");
       const result = await runProcess("bun", [cli, "review", brief.symbol, "--brief", brief.id, ...(flag ? [flag] : [])], {
         cwd: root,
         timeoutMs: 3600000,
         env: ctx.model ? { PI_MODEL: ctx.model.provider + "/" + ctx.model.id, REVIEW_MODEL: "" } : undefined,
       });
+      if (phases.get(key) === pending) update(key, { stage: result.ok ? "finished" : "failed", symbol: brief.symbol });
       ctx.ui.notify(
         [result.stdout.trim(), result.ok ? "" : result.stderr.trim() || "评估未完成"].filter(Boolean).join("\n"),
         result.ok ? "info" : "error",
