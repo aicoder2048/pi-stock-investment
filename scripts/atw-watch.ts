@@ -42,7 +42,7 @@ async function resumeWatch(ledger: Ledger, root: string, path: string, id: strin
         run.state +
           " " +
           (run.error ?? "") +
-          (run.workflow === "event-watch@1"
+          (["event-watch@1","research-watch@1"].includes(run.workflow)
             ? " 请核对工作台中的事件与原决议，必要时发起新研究。"
             : run.workflow === "intraday@1"
               ? " 请检查盘中报价与收盘核查记录。"
@@ -56,17 +56,18 @@ async function resumeWatch(ledger: Ledger, root: string, path: string, id: strin
   throw Error("核查期间资料持续变化，请检查运行 " + id);
 }
 
-export async function runWatch(root: string, session: Session | "events", apply: boolean, resume: boolean) {
+export async function runWatch(root: string, session: Session | "events", apply: boolean, resume: boolean, symbol?: string) {
   const path = join(root, ".atw-review", "ledger.sqlite");
-  const scan = { events: scanEvents, intraday, "after-close": afterClose }[session];
-  const result = await scan(root, apply);
+  const result = session === "events" ? await scanEvents(root, apply, Date.now(), undefined, symbol)
+    : await (session === "intraday" ? intraday : afterClose)(root, apply);
   const errors = "errors" in result ? [...result.errors] : [];
   if (apply && "alerts" in result && result.alerts.length) {
     const alerts = result.alerts.map((a) => a.detail);
     notify(alerts.join("；"));
     if (session === "events") {
       const symbols = [...new Set(result.alerts.map((a) => a.symbol))];
-      const text = symbols.join("，") + " 发现新的重大事件线索，尚待核实。详情见持续监控。";
+      const due = alerts.some(text => text.includes("研究假设复核到期"));
+      const text = symbols.join("，") + (due ? " 有研究假设到期，需重新核查。详情见持续监控。" : " 发现新的重大事件线索，尚待核实。详情见持续监控。");
       await announceVoice({ kind: "alert", brief: text, full: text });
     } else {
       const title = "盘中提醒，" + alerts.length + " 项条件触发。";

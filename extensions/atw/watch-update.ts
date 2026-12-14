@@ -32,7 +32,7 @@ export function watchFocus(detail: string) {
       categories = events.map((e) => e?.category).join(" ");
       excerpts = events.flatMap((event) => {
         const source = event?.evidence;
-        const quote = typeof source === "string" && source.match(/原文节选[^〔〕]*〔([^〔〕]+)〕/u);
+        const quote = typeof source === "string" && !source.includes("同期背景") && source.match(/原文节选[^〔〕]*〔([^〔〕]+)〕/u);
         return quote ? [quote[1]] : [];
       });
     }

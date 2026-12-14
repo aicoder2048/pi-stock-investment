@@ -157,5 +157,9 @@ export function manageWatches(db: Database, root: string, args: string[], env = 
       return watchBrief(db, root, brief, true, env, now);
     }
   }
+  const existing = readResearchWatches(db).find(w => w.symbol === symbol);
+  if (existing?.briefId.startsWith("run-")) {
+    return subscribe(db, existing, closedSession(Date.parse(existing.created)), true, now);
+  }
   throw Error("请先完成该股票的自主研究并交付简报。");
 }

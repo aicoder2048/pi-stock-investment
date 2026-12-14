@@ -1,3 +1,4 @@
+import { subscribe } from "../extensions/atw/research-watch";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { announceVoice } from "../extensions/lib/playback";
@@ -248,12 +249,25 @@ export async function review(root: string, args: string[], worker?: AssessmentWo
           output.progress ? trackAssessment(assess, output.progress) : assess,
           (input) => currentSnapshot(input.snapshot, root),
         );
+        if (run.state === "done" && run.result?.kind === "no_proposal" && !handoff && !intraday && process.env.ATW_RESEARCH_WATCH === "auto") {
+          try {
+            const watch = subscribe(ledger.db, {
+              symbol, model, created: snapshot.asOf, briefId: "run-" + runId,
+              thesis: run.result.missing,
+              counter: "本次未形成可执行方案。缺失的信息不能视为已确认的事实。",
+              next: "核查原评估缺口是否补齐，以及新披露是否改变原判断。",
+            }, snapshot.day);
+            if (watch.state === "active") output.log("研究跟踪至 " + watch.expires + " · 下次核查 " + watch.nextCheck);
+          } catch (error) {
+            output.notice("评估已保存，无法建立研究跟踪。" + String(error));
+          }
+        }
         writeBoard(root);
         if (run.state !== "done" || !run.result) throw Error(run.error || run.state);
         await deliver(root, path, runId, request, !!values["quiet-if-same"], output);
         if (values.follow && run.result.kind === "decision")
           output.log("盘后复评日期 " + request.rules.map((r) => r.date).join("、") + "。需要运行 ATW 盘后扫描。");
-        if (values.follow && run.result.kind === "no_proposal") output.log("未形成决议，未建立复评条件。");
+        if (values.follow && run.result.kind === "no_proposal") output.log("未形成决议，未建立决议复评条件。");
         if (values["require-decision"] && run.result.kind !== "decision") throw Error("没有形成新决议，保留旧监控");
       } finally {
         ledger.db.close();

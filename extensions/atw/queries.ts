@@ -1,3 +1,4 @@
+import { readResearchWatches, type ResearchWatch } from "./research-watch";
 import { readEventWatch } from "./event-watch";
 import type { Brief } from "./ask";
 import { classifyResponse } from "./response";
@@ -10,6 +11,7 @@ import { readUpdate } from "./watch-update";
 
 export interface Board {
   briefs?: Brief[];
+  researchWatches?: ResearchWatch[];
   events?: ReturnType<typeof readEventWatch>;
   cases: BoardCase[];
   research: Research[];
@@ -287,6 +289,8 @@ export function readBoard(path: string): Board {
             .all()
             .map((r) => JSON.parse(r.body));
         }
+        const watches = readResearchWatches(db);
+        if (watches.length) board.researchWatches = watches;
         const events = readEventWatch(db);
         if (events.checks.length || events.items.length) board.events = events;
         return board;

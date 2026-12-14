@@ -127,7 +127,7 @@ test("scheduled impact requires the dated quote from a successful data result, n
 });
 
 test("headlines, indexes, fabricated quotes or prose cannot change the thesis", () => {
-  for (const evidence of ["仅新闻标题 · " + quote, "官方索引 · " + quote, official.replace("下调", "维持")]) {
+  for (const evidence of ["同期背景，未确认与报道为同一事件。" + official, "仅新闻标题 · " + quote, "官方索引 · " + quote, official.replace("下调", "维持")]) {
     const detail = JSON.stringify({ events: [{ category: "听证与作证", evidence, title: quote }, { category: "出口管制" }] });
     const focus = watchFocus(detail);
     expect(focus.jobs.map((j) => j.expert)).toEqual(["news", "fundamental", "macro", "sentiment"]);

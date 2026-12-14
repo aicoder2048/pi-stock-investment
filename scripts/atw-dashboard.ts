@@ -1,3 +1,4 @@
+import { localParts } from "../extensions/market-data";
 import { briefId } from "../extensions/atw/handoff";
 import { eventMode } from "../extensions/atw/event-policy";
 import { governance } from "../extensions/atw/disclosures";
@@ -68,16 +69,18 @@ const stamp = (s: string) => {
 const short = (id: string) => esc(id.slice(0, 8));
 const price = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const pct = (n: number | null) => (n === null ? "—" : (n > 0 ? "+" : "") + (n * 100).toFixed(2) + "%");
+const isWatch = (r: BoardRun) => ["event-watch@1", "research-watch@1"].includes(r.workflow);
 const attention = (r: BoardRun) => ["queued", "retry_due", "waiting_data", "waiting_human", "failed", "stale"].includes(r.state);
 const todo = (c: BoardCase) =>
   !c.closedAt &&
   c.runs.some(
     (r) =>
       (attention(r) && !c.runs.some((child) => child.parentRunId === r.id)) ||
-      (r.workflow !== "event-watch@1" && r.missing && r.baseDecisionId && r.baseDecisionId === c.currentDecisionId),
+      (!isWatch(r) && r.missing && r.baseDecisionId && r.baseDecisionId === c.currentDecisionId),
   );
 function result(r: BoardRun) {
   if (r.workflow === "legacy@1") return "旧台账迁入";
+  if (r.workflow === "research-watch@1") return r.state === "done" ? "研究假设已复核" : "假设复核 · " + label(r.state);
   if (r.workflow === "event-watch@1") return r.state === "done" ? "事件已复核" : "事件核查 · " + label(r.state);
   return r.missing ? "无方案" : label(r.action ?? r.state);
 }
@@ -162,11 +165,11 @@ function runView(r: BoardRun, c: BoardCase, validation: boolean) {
     ? ""
     : ["queued", "retry_due"].includes(r.state)
       ? "resume"
-      : ["stale", "failed"].includes(r.state) && !["event-watch@1", "intraday@1"].includes(r.workflow)
+      : ["stale", "failed"].includes(r.state) && !isWatch(r) && r.workflow !== "intraday@1"
         ? "refresh"
         : "";
   return `<section class="run" id="run-${esc(r.id)}">
-  <div class="line"><h3>${r.workflow === "legacy@1" ? "历史记录" : r.workflow === "earnings-event@1" ? "财报事件复评" : r.baseDecisionId ? "复评" : "初评"} · ${result(r)}${r.action === "approve" ? " " + esc(r.quantity) + " 股" : ""}</h3>
+  <div class="line"><h3>${r.workflow === "legacy@1" ? "历史记录" : r.workflow === "earnings-event@1" ? "财报事件复评" : isWatch(r) ? "持续监控" : r.baseDecisionId ? "复评" : "初评"} · ${result(r)}${r.action === "approve" ? " " + esc(r.quantity) + " 股" : ""}</h3>
   ${current && r.workflow !== "legacy@1" ? `<span class="tag">当前决议</span>` : ""}<small>${stamp(r.created)}</small></div>
   <small>${esc(r.day)} 收盘 ${esc(price(r.close))}${r.workflow === "legacy@1" ? "" : " · " + esc(r.model)}${r.baseDecisionId ? " · 基于 " + short(r.baseDecisionId) : ""}</small>
   ${r.workflow === "event-watch@1" ? '<p>仅核查新线索，保留原决议和监控条件。<a href="#event-watch">查看事件来源 ›</a></p>' : ""}
@@ -176,7 +179,14 @@ function runView(r: BoardRun, c: BoardCase, validation: boolean) {
   ${r.roster?.length ? `<details class="manager-plan"><summary>为什么请这些专家 · ${r.roster.length} 位</summary>${r.roster.map((job) => `<div><b>${label(job.expert)}</b><span>${esc(job.purpose)}</span></div>`).join("")}</details>` : ""}
   ${backtestView(r.backtest)}
   ${r.error ? `<p class="warn">${esc(r.error)}</p>` : ""}
-  ${r.reason || r.missing ? `<div class="opinion">${renderOpinion(r.reason ?? r.missing ?? "")}</div>` : ""}
+  ${r.update ? `<div class="opinion">
+    <h4>对原判断的影响 · ${esc(r.update.impact)}</h4>
+    <p><b>发生了什么</b>　${esc(r.update.change)}</p>
+    <p><b>依据</b>　${esc(r.update.evidence)}</p>
+    <p><b>反证与缺口</b>　${esc(r.update.counter)}</p>
+    <p><b>下次核查</b>　${esc(r.update.next)}</p>
+    ${r.workflow === "research-watch@1" ? '<a href="#research-watch">研究跟踪 · 未形成新决议 ›</a>' : ""}
+  </div>` : r.reason || r.missing ? `<div class="opinion">${renderOpinion(r.reason ?? r.missing ?? "")}</div>` : ""}
   ${
     r.risk || r.redteam
       ? `<div class="review"><b>风控</b> ${esc(r.risk ?? "待审")}　<b>反方</b> ${esc(r.redteam ?? "待审")}
@@ -560,6 +570,35 @@ ol{display:flex;gap:8px 16px;flex-wrap:wrap;padding:0;list-style:none;font-size:
 
 type TimelineItem = { at: string; title: string; detail: string; target: string };
 
+function evidenceView(evidence?: string) {
+  if (!evidence) return "";
+  const url = URL.parse(evidence.match(/https:\/\/[^\s〔〕]+/u)?.[0] ?? "");
+  const verifiedHost = url && /(^|\.)(house\.gov|senate\.gov|sec\.gov|nvidia\.com)$/i.test(url.hostname);
+  return `<small>${esc(evidence)} ${verifiedHost ? headlineLink("官方页面", url.href) : ""}</small>`;
+}
+
+function researchPanel(board: Board, today: string) {
+  const rows = (board.researchWatches ?? []).map(w => {
+    const stopped = w.state === "stopped";
+    const active = !stopped && today <= w.expires;
+    const status = stopped ? "已停止" : !active ? "已到期" : eventMode()==="off" || eventMode()==="invalid" ? "已暂停" :
+      w.nextCheck > w.expires ? "定期核查结束" : "下次核查 " + w.nextCheck;
+    const source = w.briefId.startsWith("run-") ? "run-" + w.briefId.slice(4) : "brief-" + w.briefId;
+    const linked = w.briefId.startsWith("run-") || board.briefs?.some(b => briefId(b) === w.briefId);
+    return `<details class="rule" id="thesis-${esc(w.symbol)}">
+      <summary><b>${esc(w.symbol)} · ${esc(status)}</b>　跟踪至 ${esc(w.expires)}</summary>
+      <small>基准 · ${stamp(w.created)}　${linked ? `<a href="#${esc(source)}">查看原判断 ›</a>` : short(w.briefId)}</small>
+      <p><b>原判断</b>　${esc(w.thesis)}</p><p><b>反证与局限</b>　${esc(w.counter)}</p>
+      <p><b>复核条件</b>　${esc(w.next)}</p>
+      ${active ? `<small>在 Pi 中停止研究跟踪　<kbd>/atw:watchlist stop ${esc(w.symbol)}</kbd>　原决议的监控条件继续生效。</small>` : ""}
+    </details>`;
+  });
+  return `<section id="research-watch" class="study"><div class="line"><h3>研究假设跟踪</h3>
+    <small>新简报 · ${process.env.ATW_RESEARCH_WATCH === "auto" ? "自动加入" : "手动加入"}</small></div>
+    <p class="muted">重大事件触发核查，另每 5 个交易日检查一次，最长 20 个交易日。复核只更新研究意见。</p>
+    ${rows.join("") || "<p>在 Pi 中输入 <kbd>/atw:watchlist add NVDA</kbd> 可跟踪已交付的简报。</p>"}</section>`;
+}
+
 function eventPanel(board: Board) {
   const mode = eventMode();
   const names = { off: "自动检查已关闭", invalid: "配置有误，已暂停", notify: "记录并提醒", resume: "自动复核" };
@@ -571,10 +610,10 @@ function eventPanel(board: Board) {
     const state = e.runId && states.get(e.runId);
     const link = state ? `<a href="#run-${esc(e.runId)}">复核${label(state)} ›</a>` : "仅记录，未关联复核";
     return `<div class="rule" id="event-${i}"><b>${esc(e.symbol)} · ${esc(e.category)}</b>　${link}
-      <div>${headlineLink(e.title, e.url)}</div><small>${esc(e.source)} · 发布 ${stamp(e.published)} · 发现 ${stamp(e.detected)}</small></div>`;
+      <div>${headlineLink(e.title, e.url)}</div><small>${esc(e.source)} · 发布 ${stamp(e.published)} · 发现 ${stamp(e.detected)}</small>${evidenceView(e.evidence)}</div>`;
   });
   return `<section class="study" id="event-watch"><div class="line"><h3>重大事件</h3><small>${names[mode]}</small></div>
-    <p class="muted">只跟踪有生效条件的标的。新闻标题是待核实线索，不能据此判定涨跌原因。</p>
+    <p class="muted">跟踪研究假设和有生效条件的决议。新闻标题是待核实线索，不能据此判定涨跌原因。</p>
     ${mode === "off" ? '<p>在终端运行 <kbd>just atw events</kbd> 可联网预览一次，不保存、不调用模型。</p>' : ""}
     ${log.length ? `<details><summary>各标的最近检查 · ${checks.length} 只</summary>${log.join("")}</details>` : '<p>尚无已保存的检查记录。</p>'}
     ${rows.length ? `<h4>最近线索 · ${rows.length} 条</h4>${rows.join("")}` : ""}
@@ -595,7 +634,14 @@ function overview(board: Board, status: Status, pending: number) {
     priorities.push(`<a href="#${esc(target)}"><b>${esc(title)}</b><span>${esc(reason)}</span><i>›</i></a>`);
   }
   for (const issue of status.problems) priority("monitor", "后台任务", issue);
-  const failed = board.events?.checks.filter(c => c.errors.length && status.open.some(w => w.symbol === c.symbol)) ?? [];
+  const today = localParts(Date.parse(status.generated), "America/New_York").date;
+  const watching = new Set<string>();
+  for (const w of board.researchWatches ?? []) {
+    if (w.state !== "active" || w.expires < today) continue;
+    if (["resume", "notify"].includes(eventMode())) watching.add(w.symbol);
+    add(w.symbol, w.created, "研究假设", w.thesis, "thesis-" + w.symbol);
+  }
+  const failed = board.events?.checks.filter(c => c.errors.length && (watching.has(c.symbol) || status.open.some(w => w.symbol === c.symbol))) ?? [];
   if (failed.length) priority("event-watch", "事件检查不完整", failed.map(c => c.symbol).join("、") + " · 查看来源和原因");
   board.events?.items.forEach((e, i) => {
     add(e.symbol, e.detected, "线索 · " + e.category, e.title, "event-" + i);
@@ -607,17 +653,17 @@ function overview(board: Board, status: Status, pending: number) {
     if (c.closedAt) add(c.symbol, c.closedAt, "议题已关闭", c.question, target);
     if (!c.runs.length) add(c.symbol, c.created, "待启动", c.question, target);
     for (const r of c.runs) {
-      const stage = r.workflow === "legacy@1" ? "历史决议" : r.baseDecisionId ? "复评" : "初评";
+      const stage = r.workflow === "legacy@1" ? "历史决议" : isWatch(r) ? "持续监控" : r.baseDecisionId ? "复评" : "初评";
       add(c.symbol, r.decidedAt ?? r.created, stage + " · " + result(r), excerpt(r.missing ?? r.reason ?? c.question), "run-" + r.id);
     }
     const latest = c.runs[0];
-    const noPlan = latest?.missing && latest.workflow !== "event-watch@1";
+    const noPlan = latest?.missing && !isWatch(latest);
     if (!c.closedAt && latest) {
       const source = eventSources.get(latest.id);
-      if (latest.workflow === "event-watch@1" && latest.state === "done") {
+      if (isWatch(latest) && latest.state === "done") {
         if (Date.parse(status.generated) - Date.parse(latest.created) <= 86400000) {
-          const summary = latest.missing?.replace(/^重大事件复核，保留原决议与监控条件。\s*/, "");
-          priority("run-" + latest.id, c.symbol + " · 事件已复核", excerpt(summary || "查看投资经理的复核意见"));
+          const summary = latest.update ? latest.update.impact + " · " + latest.update.change : latest.missing?.replace(/^重大事件复核，保留原决议与监控条件。\s*/, "");
+          priority("run-" + latest.id, c.symbol + " · " + result(latest), excerpt(summary || "查看投资经理的复核意见"));
         }
       } else if (source) {
         priority("run-" + latest.id, c.symbol + " · " + result(latest), source.category + " · " + source.title);
@@ -640,7 +686,7 @@ function overview(board: Board, status: Status, pending: number) {
   board.research.forEach((r, i) => {
     if (r.symbol) add(r.symbol, r.asOf, label(r.method), r.summary, "study-" + i);
   });
-  const active = new Set(status.open.map((e) => e.symbol));
+  const active = new Set([...watching, ...status.open.map((e) => e.symbol)]);
   const rules = status.open.reduce((n, e) => n + e.lines.length, 0);
   const metrics = [
     ["监控标的", active.size, "monitor"],
@@ -658,7 +704,7 @@ function overview(board: Board, status: Status, pending: number) {
     const latest = items[0];
     const rows = items.map((item) => `<a href="#${esc(item.target)}"><time>${stamp(item.at)}</time><b>${esc(item.title)}</b><span>${esc(item.detail)}</span><i>›</i></a>`).join("");
     return `<details class="stock-history" id="symbol-${esc(encodeURIComponent(symbol))}">
-    <summary><strong>${esc(symbol)}</strong><span>${esc(latest.title)}</span><time>${stamp(latest.at)}</time><small>${active.has(symbol) ? (noProposal.has(symbol) ? "另有旧决议监控中" : "监控中") : "无生效条件"}</small></summary>
+    <summary><strong>${esc(symbol)}</strong><span>${esc(latest.title)}</span><time>${stamp(latest.at)}</time><small>${watching.has(symbol) ? "研究跟踪中" : active.has(symbol) ? (noProposal.has(symbol) ? "另有旧决议监控中" : "监控中") : "无生效条件"}</small></summary>
     ${rows}</details>`;
   });
   return `<div class="stats">${metrics.map(([name, value, tab]) => `<a href="#${tab}">${name}<strong>${value}</strong></a>`).join("")}</div>
@@ -671,7 +717,7 @@ function overview(board: Board, status: Status, pending: number) {
       ${agendaRows.join("") || '<p class="muted">未来一周暂无排期。</p>'}
     </section>
   </div>
-  <div class="line history-title"><h3>按标的追踪</h3><a href="#event-watch">重大事件 ›</a><small>展开查看研究、决议与复评 · 简报仅含最近 20 份</small></div>
+  <div class="line history-title"><h3>按标的追踪</h3><a href="#research-watch">研究跟踪 ›</a><a href="#event-watch">重大事件 ›</a><small>展开查看研究、决议与复评 · 简报仅含最近 20 份</small></div>
   ${lines.join("") || '<a href="#research">还没有记录，去研究中心发起委托 ›</a>'}`;
 }
 
@@ -842,7 +888,7 @@ function panels(board: Board, validation: boolean, alternate: boolean, status?: 
     ${researchRows(board.research, true) || '<div class="empty">尚无研究记录。运行 just atw methods 查看可用方法。</div>'}`;
   sections.push({ id: "research", name: "研究中心", body: research });
   if (status && !validation) {
-    sections.push({ id: "monitor", name: "持续监控", body: renderHtml(status) + eventPanel(board) });
+    sections.push({ id: "monitor", name: "持续监控", body: researchPanel(board, localParts(Date.parse(status.generated), "America/New_York").date) + renderHtml(status) + eventPanel(board) });
   }
   sections.push({ id: "committee", name: "投委会", body: committee(board, validation, alternate) });
   const review = attributionOverview(report, validation) || '<div class="empty">暂无可归因的评分。决议到达评分窗口后，可在这里对照市场和个股表现。</div>';

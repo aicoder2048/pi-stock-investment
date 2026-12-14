@@ -1,3 +1,6 @@
+import { manageWatches, readResearchWatches } from "../extensions/atw/research-watch";
+import { eventMode } from "../extensions/atw/event-policy";
+import { Database } from "bun:sqlite";
 import { researchSpeech } from "../extensions/lib/speech";
 import { announceVoice } from "../extensions/lib/playback";
 import type { VoiceItem } from "../extensions/lib/voice-item";
@@ -25,7 +28,8 @@ just atw review NVDA --brief 简报编号 [--follow]  有决议后第 5、20 个
 just atw review [openai|ollama|deepseek] NVDA [AAPL…] [-q "问题"] [--context "背景"]
 just atw review NVDA --intraday --context "盘中报价与时间"
 just atw import-journal [--apply]  校验旧决议并迁入本机，默认预览
-just atw events [--apply [--resume]]  联网查重大事件，默认预览。--apply 记录并提醒，--resume 调用模型核查
+just atw watchlist [add|stop 股票代码]  查看、跟踪或停止研究假设
+just atw events [股票代码] [--apply [--resume]]  联网查重大事件，默认预览。--apply 记录并提醒，--resume 调用模型核查
 just atw intraday [--apply [--resume]]  盘中提醒与紧急核查，默认预览
 just atw after-close [--apply [--resume]]  默认只读。--apply 保存，--resume 调用模型复评
 just atw replay-journal [旧项目目录]  只读核对台账与本地日线
@@ -76,6 +80,13 @@ export async function runAtw(args: string[], root: string): Promise<number> {
     console.log(JSON.stringify(data, null, 2));
     return 0;
   };
+  const tracking = (symbol:string) => {
+    if (process.env.ATW_RESEARCH_WATCH !== "auto") return;
+    using db = new Database(path, { readonly:true });
+    const watch = readResearchWatches(db).find(w=>w.symbol===symbol);
+    if (!watch || watch.state==="stopped") return "未跟踪";
+    return "下次核查 " + watch.nextCheck + " · 跟踪至 " + watch.expires + " · " + eventMode();
+  };
   let ledger: Ledger | undefined;
   try {
     if (!command || command === "--help" || (command === "auto" && id === "--help")) {
@@ -96,16 +107,26 @@ export async function runAtw(args: string[], root: string): Promise<number> {
       if (!result.dryRun) writeBoard(root);
       return print(result);
     }
+    if (command === "watchlist") {
+      const mode = eventMode();
+      if (!id) {
+        if (!existsSync(path)) return print({ mode, watches: [] });
+        using db = new Database(path, { readonly: true });
+        return print({mode, watches: readResearchWatches(db)});
+      }
+      ledger = new Ledger(path);
+      const watch = manageWatches(ledger.db, root, args.slice(1));
+      writeBoard(root);
+      return print({ mode, watch });
+    }
     if (command === "after-close" || command === "intraday" || command === "events") {
-      const apply = id === "--apply";
-      if (
-        args.length !== 1 &&
-        !(id === "--dry-run" && args.length === 2) &&
-        !(apply && (args.length === 2 || (option === "--resume" && args.length === 3)))
-      )
-        throw Error(usage);
+      const symbol = command === "events" && id && /^[a-z][a-z0-9]{0,9}(?:[.-][a-z0-9]{1,6})?$/i.test(id) ? id.toUpperCase() : undefined;
+      const flags = args.slice(symbol ? 2 : 1);
+      const apply = flags[0] === "--apply";
+      if (flags.length && !(flags[0] === "--dry-run" && flags.length === 1) &&
+        !(apply && (flags.length === 1 || (flags[1] === "--resume" && flags.length === 2)))) throw Error(usage);
       const { runWatch } = await import("./atw-watch");
-      return await runWatch(root, command, apply, option === "--resume");
+      return await runWatch(root, command, apply, flags[1] === "--resume", symbol);
     }
     if (command === "review") {
       if (id === "--help") {
@@ -170,7 +191,7 @@ export async function runAtw(args: string[], root: string): Promise<number> {
       const briefId = saveBrief(root, brief);
       const file = writeBoard(root);
       const voice = researchSpeech(brief);
-      const saved = { ...result, briefId, saved: true, file };
+      const saved = { ...result, briefId, saved: true, file, tracking: tracking(brief.symbol) };
       if (option === "--pi") {
         const { reviewScope } = await import("./atw-review");
         return print({ ...saved, voice, scope: reviewScope(root) });
@@ -210,6 +231,7 @@ export async function runAtw(args: string[], root: string): Promise<number> {
         "legacy-replay",
         "watch-view",
         "unified",
+        "event-watch",
       ].map((s) => "./extensions/atw/" + s + ".test.ts");
       suites.push("./extensions/voice.test.ts", "./extensions/lib/speech.test.ts", "./extensions/lib/playback.test.ts");
       const result = spawnSync(process.execPath, ["test", ...suites], { cwd: join(import.meta.dir, ".."), stdio: "inherit", env: process.platform === "darwin" ? {...process.env,TMPDIR:"/tmp"} : process.env });
@@ -261,6 +283,8 @@ export async function runAtw(args: string[], root: string): Promise<number> {
       });
       const file = writeBoard(root);
       console.log(`\n${brief.symbol} · ${brief.question}`);
+      const watch = tracking(brief.symbol);
+      if(watch) console.log("研究跟踪 · " + watch);
       if (brief.manager) {
         const { headline, conflicts, gaps, tasks } = brief.manager;
         console.log("研究经理 · " + headline);

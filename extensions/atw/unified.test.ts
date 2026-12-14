@@ -68,6 +68,7 @@ function runWithVoice(mode: string, ...args: string[]) {
       PATH: root + ":" + process.env.PATH,
       COMMITTEE_JUST: join(root, "worker"),
       PI_MODEL: "fixture/model",
+      ATW_RESEARCH_WATCH: "auto",
       COMMITTEE_VOICE: mode,
       COMMITTEE_REPORT: "off",
       COMMITTEE_NOTIFY: "off",
@@ -226,6 +227,9 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
   expect(delivery.voice).toBeUndefined();
   expect(delivery.reviewCommand).toBe("/atw:review XYZ");
   expect(board().cases).toHaveLength(0);
+  const watchlist = commands.get("atw:watchlist").handler;
+  await watchlist("", ctx);
+  expect(messages.at(-1)).toContain("研究跟踪");
   const review = commands.get("atw:review").handler;
   expect(commands.get("atw-review").handler).toBe(review);
   const roster = async (context = ctx) => {
@@ -294,6 +298,13 @@ test("Pi gets a literal PM prompt when the research skill starts with a Markdown
   const result=command("atw","review",symbol,"--local-prices");
   expect(result.code,result.err).toBe(0);
   expect(board().cases[0].runs[0].missing).toContain("只核查收盘方向");
+  const list = () => JSON.parse(command("atw", "watchlist").out).watches;
+  expect(list()[0]).toMatchObject({symbol, state: "active", briefId: "run-" + board().cases[0].runs[0].id});
+  expect(list()[0].thesis).toContain("只核查收盘方向");
+  expect(command("atw","watchlist","stop",symbol).code).toBe(0);
+  expect(list()[0].state).toBe("stopped");
+  expect(command("atw","watchlist","add",symbol).code).toBe(0);
+  expect(list()[0].state).toBe("active");
   expect(calls().at(-1)?.p).toContain("仅提供研究判断");
 });
 

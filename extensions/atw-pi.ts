@@ -118,8 +118,23 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
       } else {
         update(key, { stage: "blocked", symbol: result.symbol });
       }
+      if (result.tracking) ctx.ui.notify("研究跟踪 · " + result.tracking, "info");
       if (result.saved) publish(key, voice);
       return receipt(JSON.stringify(result));
+    },
+  });
+  pi.registerCommand("atw:watchlist", {
+    description: "研究跟踪 · /atw:watchlist 查看，add NVDA 跟踪最新简报，stop NVDA 停止",
+    handler: async (args, ctx) => {
+      try {
+        const result = await invoke(["watchlist", ...args.trim().split(/\s+/).filter(Boolean)]);
+        const watches = result.watches ?? [result.watch];
+        const lines = watches.map((w: {symbol:string; state:string; expires:string; nextCheck:string}) =>
+          w.symbol + (w.state==="stopped" ? " · 已停止" : " · 下次核查 " + w.nextCheck + " · 跟踪至 " + w.expires));
+        ctx.ui.notify(["研究跟踪 · " + result.mode, ...lines, "/atw:watchlist add NVDA 或 stop NVDA"].join("\n"), "info");
+      } catch (error) {
+        ctx.ui.notify(String(error), "error");
+      }
     },
   });
   registerAtwCommand(pi, "review", {
