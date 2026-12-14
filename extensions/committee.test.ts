@@ -62,6 +62,7 @@ describe("convene", () => {
 
   test("workers are limited to their own tools and run in JSON mode", async () => {
     const [r] = await convene([{ expert: "technical", request: "flags" }], opts);
+    expect(r.report).toContain("--no-extensions");
     for (const f of WORKER_FLAGS) expect(r.report).toContain(f);
   });
 

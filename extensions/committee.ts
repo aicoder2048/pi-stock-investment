@@ -257,7 +257,8 @@ export function piPrompt(text: string) {
   return /^[-@]/.test(text) ? "任务内容\n" + text : text;
 }
 
-export const WORKER_FLAGS = ["--no-session", "--no-builtin-tools", "--no-mcp", "--no-skills", "--mode", "json"];
+// Keep explicitly loaded specialist tools, but exclude globally installed extensions and their agents.
+export const WORKER_FLAGS = ["--no-session", "--no-extensions", "--no-builtin-tools", "--no-mcp", "--no-skills", "--mode", "json"];
 
 /** Ollama serves one request at a time here, so experts take turns; cloud models run up to 4 at once. */
 export function defaultConcurrency(model: string | undefined, env: string | undefined = process.env.COMMITTEE_CONCURRENCY): number {

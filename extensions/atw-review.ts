@@ -342,7 +342,7 @@ async function buildDraft(input: ReviewInput, reports: TaskReport[], cwd: string
 
 export async function chairAnswer(stage: "分工" | "拟案" | "决议", prompt: string, input: ReviewInput, cwd: string): Promise<string> {
   if (input.worker) return (await input.worker(stage === "分工" ? "planner" : stage === "拟案" ? "draft" : "decision", prompt)).report;
-  const result = await runProcess(process.env.COMMITTEE_JUST || "just", ["pi-run", ...WORKER_FLAGS, "--no-extensions", "-p", piPrompt(prompt)], {
+  const result = await runProcess(process.env.COMMITTEE_JUST || "just", ["pi-run", ...WORKER_FLAGS, "-p", piPrompt(prompt)], {
     cwd, timeoutMs: 1000 * Number(process.env.REVIEW_TIMEOUT_S || 1800), env: { PI_MODEL: input.model },
   });
   if (!result.ok) throw new Error(`主席${stage}调用${result.timedOut ? "超时" : "失败"}`);
