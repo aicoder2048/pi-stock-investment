@@ -590,6 +590,7 @@ function overview(board: Board, status: Status, pending: number) {
   const briefs = board.briefs ?? [];
   const priorities: string[] = [];
   const noProposal = new Set<string>();
+  const eventSources = new Map(board.events?.items.filter(e => e.runId).map(e => [e.runId, e]));
   function priority(target: string, title: string, reason: string) {
     priorities.push(`<a href="#${esc(target)}"><b>${esc(title)}</b><span>${esc(reason)}</span><i>›</i></a>`);
   }
@@ -611,11 +612,20 @@ function overview(board: Board, status: Status, pending: number) {
     }
     const latest = c.runs[0];
     const noPlan = latest?.missing && latest.workflow !== "event-watch@1";
-    if (!c.closedAt && noPlan) noProposal.add(c.symbol);
-    if (latest?.workflow === "event-watch@1" && latest.state === "done" && Date.parse(status.generated) - Date.parse(latest.created) <= 86400000)
-      priority("run-" + latest.id, c.symbol + " · 事件已复核", excerpt(latest.missing ?? ""));
-    else if (!c.closedAt && latest && (todo(c) || noPlan))
-      priority("run-" + latest.id, c.symbol + " · " + result(latest), excerpt(latest.missing || latest.error || c.question));
+    if (!c.closedAt && latest) {
+      const source = eventSources.get(latest.id);
+      if (latest.workflow === "event-watch@1" && latest.state === "done") {
+        if (Date.parse(status.generated) - Date.parse(latest.created) <= 86400000) {
+          const summary = latest.missing?.replace(/^重大事件复核，保留原决议与监控条件。\s*/, "");
+          priority("run-" + latest.id, c.symbol + " · 事件已复核", excerpt(summary || "查看投资经理的复核意见"));
+        }
+      } else if (source) {
+        priority("run-" + latest.id, c.symbol + " · " + result(latest), source.category + " · " + source.title);
+      } else if (todo(c) || (noPlan && !noProposal.has(c.symbol))) {
+        priority("run-" + latest.id, c.symbol + " · " + result(latest), excerpt(latest.missing || latest.error || c.question));
+      }
+      if (noPlan) noProposal.add(c.symbol);
+    }
     for (const h of c.hits) add(c.symbol, h.detected, "触发复查", h.day + (h.close === null ? "" : " · 收盘 " + price(h.close)), target);
     for (const r of c.responses) add(c.symbol, r.created, "个人回应", label(r.choice), target);
     for (const s of c.scores) {
@@ -652,7 +662,7 @@ function overview(board: Board, status: Status, pending: number) {
     ${rows}</details>`;
   });
   return `<div class="stats">${metrics.map(([name, value, tab]) => `<a href="#${tab}">${name}<strong>${value}</strong></a>`).join("")}</div>
-  ${latest ? `<a class="last-brief" href="#brief-${briefId(latest)}"><b>最新研究 · ${esc(latest.symbol)}</b><span>${esc(latest.question)}</span><time>${stamp(latest.created)} ›</time></a>` : ""}
+  ${latest ? `<a class="last-brief" href="#brief-${briefId(latest)}"><b>最新研究 · ${esc(latest.symbol)}</b><span>${esc(latest.summary || latest.question)}</span><time>${stamp(latest.created)} ›</time></a>` : ""}
   <div class="digest">
     <section><div class="line"><h3>需要关注</h3><a href="#committee">查看议题 ›</a></div>
       ${priorities.join("") || '<p class="muted">暂无待处理事项。</p>'}
