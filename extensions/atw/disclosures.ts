@@ -180,11 +180,11 @@ export async function checkDisclosures(
   };
   const sec = async () => {
     if (!agent) {
-      checks.push("SEC 查询未执行，未配置 SEC_USER_AGENT。");
+      checks.push("SEC 申报索引直连查询未执行，未配置 SEC_USER_AGENT。");
       return;
     }
     if (!/^[\x20-\x7e]{1,200}$/.test(agent) || !/[^\s@]+@[^\s@]+\.[^\s@]+/.test(agent)) {
-      checks.push("SEC 查询未执行，联系标识格式无效。");
+      checks.push("SEC 申报索引直连查询未执行，联系标识格式无效。");
       return;
     }
     const rows = (await filings(symbol, now, signal, read, agent)).filter(recent);
@@ -222,7 +222,7 @@ export async function checkDisclosures(
           checks.push("NVIDIA 新闻室第 " + page + " 页读取失败。");
         }),
       );
-  } else checks.push("公司新闻室未接入，未核验公司网站。");
+  } else checks.push("该公司的新闻室尚未接入直连接口。");
   await Promise.all(jobs);
   if (root) {
     try {
