@@ -241,6 +241,34 @@ test("data-only briefs highlight gaps without implying a model or committee judg
   expect(html).not.toContain('<details class="manager-plan">');
 });
 
+test("source disclosures distinguish checks from fallback and failures without changing older briefs", () => {
+  const manager = { status: "data" as const, headline: "本次取数", conflicts: [], gaps: [], tasks: [], checks: [] };
+  const brief = { symbol: "XYZ", question: "研究股价", experts: false, created: "2026-07-07T21:00:00Z", summary: "", steps: [], manager };
+  const sources = [
+    { scope: "行情", provider: "Yahoo", status: "used", detail: "日线" },
+    { scope: "收盘价", provider: "Massive", status: "verified", detail: "与本地一致" },
+    { scope: "财报表格", provider: "Firecrawl", status: "fallback", detail: "补读同页" },
+    { scope: "估值", provider: "Yahoo", status: "conflict", detail: "口径有分歧" },
+    { scope: "披露", provider: "SEC", status: "unavailable", detail: "请求失败" },
+    { scope: "期权", provider: "Flat Files", status: "disabled", detail: "未配置" },
+    { scope: "新闻<script>", provider: "A&B", status: "empty", detail: "<img onerror=alert(1)>" },
+    null, { scope: "坏记录", provider: "未知", status: "__proto__", detail: "" },
+  ];
+  const current = { ...brief, manager: { ...manager, sources: JSON.parse(JSON.stringify(sources)) } };
+  const html = renderBoard({ cases: [], research: [], briefs: [brief, current] }, brief.created);
+  const parts = html.split('<details class="data-sources">');
+  expect(parts).toHaveLength(2);
+  const panel = parts[1].split("</details>")[0];
+  const summary = panel.split("</summary>")[0];
+  for (const text of ["数据来源", "Yahoo、Massive、Firecrawl", "备用 1 项", "冲突 1 项", "不可用 1 项"]) expect(summary).toContain(text);
+  expect(summary).not.toContain("SEC");
+  for (const text of ["已采用", "已核对", "已切换备用", "口径有分歧", "请求失败", "未启用", "无匹配", "新闻&lt;script&gt;", "A&amp;B", "&lt;img"]) {
+    expect(panel).toContain(text);
+  }
+  expect(panel).not.toContain("坏记录");
+  expect(panel).not.toContain("<img");
+});
+
 test("PM surfaces the driver, competing explanations, source-linked dissent and a dated sequence of filings and moves", () => {
   const point = { text: "需核实盈利。", refs: [1] };
   const brief = {

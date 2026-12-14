@@ -282,6 +282,28 @@ function expandable(text: string, body: string) {
   return `<details class="explain"><summary>${esc(preview)}…　展开</summary>${body}</details>`;
 }
 
+const sourceLabels = new Map([
+  ["used", "已采用"], ["verified", "已核对"], ["fallback", "已切换备用"], ["conflict", "有冲突"],
+  ["unavailable", "不可用"], ["disabled", "未启用"], ["empty", "无匹配"],
+]);
+
+function dataSources(m: Manager) {
+  if (!("sources" in m) || !Array.isArray(m.sources)) return "";
+  const rows = m.sources.filter((s) =>
+    sourceLabels.has(s?.status) && typeof s.scope === "string" && typeof s.provider === "string" && typeof s.detail === "string",
+  );
+  if (!rows.length) return "";
+  const providers = new Set(rows.filter((s) => ["used", "verified", "fallback"].includes(s.status)).map((s) => s.provider));
+  const summary = ["数据来源", [...providers].map(esc).join("、")];
+  for (const [status, label] of [["fallback", "备用"], ["conflict", "冲突"], ["unavailable", "不可用"]]) {
+    const count = rows.filter((s) => s.status === status).length;
+    if (count) summary.push(`<span class="source-${status}">${label} ${count} 项</span>`);
+  }
+  return `<details class="data-sources"><summary>${summary.filter(Boolean).join(" · ")}</summary>
+    ${rows.map((s) => `<div><strong>${esc(s.scope)}</strong><span>${esc(s.provider)}</span><span class="source-${s.status}">${sourceLabels.get(s.status)}</span><span>${esc(s.detail)}</span></div>`).join("")}
+  </details>`;
+}
+
 function quality(m: Manager, link: (n: number) => string) {
   const caution = m.conflicts.length || m.gaps.length || m.status === "conflict" || m.status === "limited";
   const line = (v: string) =>
@@ -296,7 +318,7 @@ function quality(m: Manager, link: (n: number) => string) {
     return `<div><b>${label}</b><div>${line(lines[0])}${more}</div></div>`;
   };
   return `<section class="quality${caution ? " caution" : ""}"><h3>${esc(m.headline)}</h3>
-    ${issues("仍有分歧", m.conflicts)}${issues("证据缺口", m.gaps)}</section>`;
+    ${issues("仍有分歧", m.conflicts)}${issues("证据缺口", m.gaps)}${dataSources(m)}</section>`;
 }
 
 function managerPlan(m: Manager, link: (n: number) => string) {
@@ -510,6 +532,10 @@ const style = `
 .key-events{font-size:14px;margin-top:12px}.key-events b{font-weight:600}
 .quality{margin-top:14px;padding:12px 16px;background:var(--bg);border-radius:7px}
 .quality.caution{background:var(--warn-soft)}.quality b{color:var(--warn)}
+.data-sources{margin-top:8px}.data-sources summary,.data-sources strong{font-weight:550;color:var(--ink)}
+.data-sources>div{display:grid;grid-template-columns:minmax(6em,1fr) minmax(8em,1.5fr) 5.5em minmax(0,4fr);gap:4px 12px;border-top:1px solid var(--line);padding-top:6px;margin-top:6px}
+.source-verified{color:var(--accent)}.source-fallback{color:var(--ink);font-weight:600}.source-conflict,.source-unavailable{color:var(--warn)}
+@media(max-width:740px){.data-sources>div{grid-template-columns:1fr auto}.data-sources>div span:first-of-type{grid-row:2}.data-sources>div span:last-child{grid-column:1/-1}}
 .quality>div,.manager-plan>div{display:grid;grid-template-columns:5em minmax(0,1fr);gap:4px 16px;font-size:14px;margin-top:6px;color:var(--ink)}
 .manager-plan>div{grid-template-columns:14em minmax(0,1fr);padding-top:6px;border-top:1px solid var(--line)}
 .manager-plan summary,.pm summary,.timeline summary{font-weight:550;font-size:14px}.manager-plan b{font-weight:500}
