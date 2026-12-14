@@ -17,8 +17,8 @@ test("doctor output becomes a markdown list; failures get a hint", () => {
 });
 
 test("the files /guide and /doctor show exist", () => {
-  expect(existsSync(new URL("../README.md", import.meta.url).pathname)).toBe(true);
-  expect(existsSync(new URL("../scripts/doctor.sh", import.meta.url).pathname)).toBe(true);
+  expect(existsSync(new URL("../README.md", import.meta.url))).toBe(true);
+  expect(existsSync(new URL("../scripts/doctor.sh", import.meta.url))).toBe(true);
 });
 
 test("typos of commands are caught with a suggestion; questions and skills pass", () => {
