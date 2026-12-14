@@ -149,7 +149,7 @@ PI_MODEL=openai-codex/gpt-6.2-astra just pi-pm   # 其他模型写全名
 | `/atw:ticker off` / `/atw:ticker on` | 关闭 / 打开行情条 |
 | `/atw:voice brief`、`/atw:voice full` | 研究与评估摘要（默认）、详细播报 |
 | `/atw:voice decision`、`/atw:voice changes` | 仅正式决议、仅变化和风险提醒 |
-| `/atw:voice replay`、`/atw:voice status` | 重播本会话最近的简报或评估、查看设置 |
+| `/atw:voice test`、`/atw:voice replay`、`/atw:voice status` | 试听、重播本会话最近的简报或评估、查看设置 |
 | `/atw:voice all`、`/atw:voice off` | 连普通回答也读、关闭并停止播报 |
 | `/atw:voice local`、`/atw:voice edge` | Mac 本地合成、微软在线合成 |
 | `/atw:review` | 输入 `/atw:review NVDA` 评估本会话刚交付的简报。加 `--follow` 预约决议后的复评 |
