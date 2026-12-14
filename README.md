@@ -25,7 +25,7 @@ AI 研究经理按问题和证据选择专家，投资经理解释取舍。Skill
 
 **只查本地** 运行 `just atw ask --open`，按提示输入“请研究 NVDA 是否值得投资”。默认检查本地证据，生成中文简报并打开看板。需要基本面、新闻或技术专家时运行 `just atw ask --experts --open`，问题会发送给配置的模型，可能计费。
 
-运行 `just atw demo` 离线体验行情校验、财报复评和估值情景，打开 `reports/atw-p1-demo.html` 查看虚构案例。运行 `just atw dashboard --open` 打开本地议题看板。跟踪同一议题的多次判断、补查收盘条件和评分，请看 [ATW 命令指南](docs/atw-cli.md)。运行 `just atw methods` 查看可手动选择的研究方法。用 `just atw backtest trading/examples/assessment-bt.json` 预览日线回测，用 `just atw attribution` 查看决议的市场、个股和仓位归因。
+运行 `just atw demo` 离线体验行情校验、财报复评和估值情景，打开 `reports/atw-p1-demo.html` 查看虚构案例。运行 `just atw dashboard --open` 打开本地 ATW 工作台。跟踪同一议题的多次判断、补查收盘条件和评分，请看 [ATW 命令指南](docs/atw-cli.md)。运行 `just atw methods` 查看可手动选择的研究方法。用 `just atw backtest trading/examples/assessment-bt.json` 预览日线回测，用 `just atw attribution` 查看决议的市场、个股和仓位归因。
 
 ## 安装
 
@@ -195,8 +195,8 @@ just atw review ollama NVDA
 just schedule status          # 查看定时任务
 just atw intraday             # 只预览。休市时跳过
 just atw after-close          # 只预览盘后命中与到期评分
-just atw dashboard --open     # 研究、评估和复盘
-just dashboard                # 定时任务与当前监控
+just dashboard                # 打开统一工作台，必要时刷新事件日历
+just atw dashboard --open     # 用本地数据生成并打开同一个工作台
 ```
 
 新安装用 `just schedule install` 在当前项目目录启用。只在一个目录安装。定时任务默认遇到复评会调用 Pi，可能计费。`ATW_WATCH=ledger` 只记录命中、提醒与待办，`COMMITTEE_WATCH=off` 暂停定时值守。手动命令需加 `--apply` 才保存，加 `--apply --resume` 才调用模型。盘中报价可能延迟。没有有效持仓时只交付研究意见。
@@ -218,7 +218,7 @@ just dashboard                # 定时任务与当前监控
 | 自主运行 | `just schedule install` / `status` / `uninstall` / `run` | 安装 / 查看 / 卸载定时任务，或手动跑一次收盘后任务 |
 | | `just atw intraday` / `just atw after-close` | 盘中和盘后预览 |
 | | `just brief` | 生成今日简报 |
-| | `just dashboard` | 打开自主运行看板 |
+| | `just dashboard` | 打开 ATW 工作台，查看研究、监控、投委会与复盘 |
 | | `just menubar install` / `uninstall` | 菜单栏图标（需要 SwiftBar） |
 | 专家 | `just pi-ta` · `pi-fa` · `pi-na` · `pi-mc` · `pi-se` · `pi-rm` · `pi-red` · `pi-bt` | 单独找技术 / 基本面 / 新闻 / 宏观 / 情绪 / 风险 / 反方 / 策略验证，不经过 PM |
 | 数据 | `just data` / `just data all` / `just data NVDA` | 更新日线：跟踪中的代码 / 全部 / 指定代码 |
@@ -237,7 +237,7 @@ just dashboard                # 定时任务与当前监控
 | `.env` | API key | 否 |
 | `data/` | 日线数据库（10 年、只存已收盘 K 线，缺的自动补）；`just data` / `just data all` / `just data AMD TSLA` 手动更新 | 否 |
 | `data/iv/`、`data/options-volume/` | 隐含波动率和期权成交量历史（用 Massive 时才有；`just options-volume` 补齐） | 否 |
-| `reports/` | 决议 PDF（盘中紧急复查的在 `reports/intraday/`）、每日简报、看板 `dashboard.html` | 否 |
+| `reports/` | 决议 PDF（盘中紧急复查的在 `reports/intraday/`）、每日简报、工作台 `atw.html` 和兼容入口 `dashboard.html` | 否 |
 | `.atw-review/` | ATW 账本、研究资料与复评记录 | 否 |
 | `journal/` | 只读历史记录 | 否 |
 | `committee-logs/`、`logs/` | 专家运行记录和定时任务日志，可定期清理 | 否 |

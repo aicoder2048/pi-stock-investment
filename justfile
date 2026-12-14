@@ -71,7 +71,7 @@ scorecard:
     @bun scripts/scorecard.ts
 
 [group('2 自主运行')]
-[doc('打开自主运行看板（浏览器）：状态、下次运行、等待复查、最近触发')]
+[doc('打开 ATW 工作台，查看今日概览、研究、监控、投委会与归因')]
 dashboard:
     @bun scripts/calendar.ts --if-stale 6 || echo "（日历这次没有更新，用上次的）"
     @bun scripts/dashboard.ts --open
