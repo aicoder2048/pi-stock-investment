@@ -124,7 +124,14 @@ test("CLI context and check make no brief, submission writes only a local brief,
   writeFileSync(path, JSON.stringify(d));
   expect(await runAtw(["brief", path, "--check"], root)).toBe(0);
   expect(existsSync(file)).toBeFalse();
-  expect(await runAtw(["brief", path], root)).toBe(0);
+  const mode = process.env.COMMITTEE_VOICE;
+  try {
+    process.env.COMMITTEE_VOICE = "off";
+    expect(await runAtw(["brief", path], root)).toBe(0);
+  } finally {
+    if (mode === undefined) delete process.env.COMMITTEE_VOICE;
+    else process.env.COMMITTEE_VOICE = mode;
+  }
   expect(readBoard(file).cases).toHaveLength(0);
   expect(readBoard(file).briefs).toHaveLength(1);
   expect(readFileSync(join(root, "reports/atw.html"), "utf8")).toContain("无原文");
