@@ -1,7 +1,8 @@
+import type { ResearchWatch } from "./research-watch";
 import { earningsInput, latestEarnings, runMethod, type EarningsReview } from "./methods";
 import type { Assess, Market, Outcome, Snapshot, Step, Submission } from "./contracts";
 import { lastClosedDate, localParts } from "../market-data";
-import { isTradingDay, marketDays, prevTradingDay } from "../market-hours";
+import { isTradingDay, marketDays, nextTradingDay, prevTradingDay } from "../market-hours";
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -22,6 +23,13 @@ const reflection = Type.Object(
   },
   { additionalProperties: false },
 );
+
+const eventReviews = `
+CREATE TABLE IF NOT EXISTS event_reviews (
+  symbol TEXT NOT NULL, day TEXT NOT NULL, decisionId TEXT REFERENCES decisions, detail TEXT NOT NULL,
+  runId TEXT NOT NULL UNIQUE REFERENCES runs, briefId TEXT, baseline TEXT, PRIMARY KEY(symbol,day),
+  CHECK(decisionId IS NOT NULL OR briefId IS NOT NULL), CHECK((briefId IS NULL) = (baseline IS NULL))
+);`;
 
 const schema = `
 PRAGMA foreign_keys = ON;
@@ -77,10 +85,7 @@ CREATE TABLE IF NOT EXISTS intraday_reviews (
   decisionId TEXT NOT NULL REFERENCES decisions, day TEXT NOT NULL, detail TEXT NOT NULL,
   runId TEXT NOT NULL UNIQUE REFERENCES runs, PRIMARY KEY(decisionId,day)
 );
-CREATE TABLE IF NOT EXISTS event_reviews (
-  symbol TEXT NOT NULL, day TEXT NOT NULL, decisionId TEXT NOT NULL REFERENCES decisions, detail TEXT NOT NULL,
-  runId TEXT NOT NULL UNIQUE REFERENCES runs, PRIMARY KEY(symbol,day)
-);
+${eventReviews}
 CREATE TABLE IF NOT EXISTS watch_checks (at TEXT NOT NULL, open INTEGER NOT NULL, hits TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox (
   runId TEXT PRIMARY KEY REFERENCES runs, event TEXT NOT NULL, created TEXT NOT NULL
@@ -119,10 +124,10 @@ type Run = {
   decisionId: string | null;
   replacementRunId: string | null;
 };
-type Alert = { day: string; detail: string } & ({ kind: "event"; symbol: string } | { kind?: never });
+type Alert = { day: string; detail: string } & ({ kind: "event"; symbol: string; briefId?: string; baseline?: string } | { kind?: never });
 
 function workflowFor(base: string | null, earnings?: EarningsReview, alert?: Alert | null) {
-  if (alert) return alert.kind === "event" ? "event-watch@1" : "intraday@1";
+  if (alert) return alert.kind === "event" ? (base ? "event-watch@1" : "research-watch@1") : "intraday@1";
   return earnings ? "earnings-event@1" : base ? "reassess@1" : "assess@1";
 }
 
@@ -172,6 +177,18 @@ export class Ledger {
     if (typeof path === "string" && path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = typeof path === "string" ? new Database(path) : path;
     this.db.exec(schema);
+    // Old event reviews always had a decision. Keep their original fingerprints and daily slots.
+    const hasBriefId = this.db.query("SELECT 1 FROM pragma_table_info('event_reviews') WHERE name='briefId'");
+    if (!hasBriefId.get())
+      this.db
+        .transaction(() => {
+          if (hasBriefId.get()) return;
+          this.db.exec(`ALTER TABLE event_reviews RENAME TO old_event_reviews;
+        ${eventReviews}
+        INSERT INTO event_reviews(symbol,day,decisionId,detail,runId) SELECT * FROM old_event_reviews;
+        DROP TABLE old_event_reviews;`);
+        })
+        .immediate();
   }
 
   private timestamp() {
@@ -319,7 +336,15 @@ export class Ledger {
       [runId, caseId, workflow, key, parentRunId, base, this.timestamp(), JSON.stringify(snapshot), fingerprint],
     );
     if (alert?.kind === "event")
-      this.db.run("INSERT INTO event_reviews VALUES(?,?,?,?,?)", [c.symbol, alert.day, base, alert.detail, runId]);
+      this.db.run("INSERT INTO event_reviews(symbol,day,decisionId,detail,runId,briefId,baseline) VALUES(?,?,?,?,?,?,?)", [
+        c.symbol,
+        alert.day,
+        base,
+        alert.detail,
+        runId,
+        alert.briefId ?? null,
+        alert.baseline ?? null,
+      ]);
     else if (alert) this.db.run("INSERT INTO intraday_reviews VALUES(?,?,?,?)", [base, alert.day, alert.detail, runId]);
     if (earnings) this.db.run("INSERT INTO earnings_runs VALUES(?,?)", [runId, JSON.stringify(earnings)]);
     return { caseId, runId };
@@ -336,24 +361,70 @@ export class Ledger {
       .get(decisionId, day);
   }
 
-  eventReview(decisionId: string, day: string, detail: string, snapshot: Snapshot): string | null {
+  private researchTarget(symbol: string, day: string, baseline: string) {
+    const watch = this.db.query<ResearchWatch, [string]>("SELECT * FROM research_watches WHERE symbol=?").get(symbol);
+    return watch && watch.state === "active" && watch.expires >= day && digest(watch) === baseline;
+  }
+
+  eventReview(decisionId: string | null, day: string, detail: string, snapshot: Snapshot, research?: ResearchWatch): string | null {
     return this.db
       .transaction(() => {
-        const parent = this.eventTarget(decisionId, day);
-        if (!parent) throw Error("原决议已无有效监控");
+        const parent = decisionId ? this.eventTarget(decisionId, day) : null;
+        const symbol = parent?.symbol ?? research?.symbol;
+        if (!symbol || (decisionId !== null && !parent)) throw Error("原决议已无有效监控");
+        const baseline = research ? digest(research) : undefined;
+        if (baseline && !this.researchTarget(symbol, day, baseline)) throw Error("研究假设已变更或停止监控");
         const now = this.now();
         const last = lastClosedDate("yahoo", "America/New_York", now);
         if (
           day !== localParts(now, "America/New_York").date ||
           snapshot.day !== (isTradingDay(last) ? last : prevTradingDay(last)) ||
           !valid(snapshot, now) ||
-          Date.parse(snapshot.asOf) < Date.parse(parent.created) ||
+          (parent && Date.parse(snapshot.asOf) < Date.parse(parent.created)) ||
+          (research && !(Date.parse(snapshot.asOf) >= Date.parse(research.created))) ||
           !detail.trim()
-        ) throw Error("事件复核快照无效");
-        const { symbol } = parent;
+        )
+          throw Error("事件复核快照无效");
         if (this.db.query("SELECT 1 FROM event_reviews WHERE symbol=? AND day=?").get(symbol, day)) return null;
-        return this.enqueue(parent.caseId, "event-watch:" + symbol + ":" + day, snapshot, parent.runId, decisionId, undefined, {
-          kind: "event", symbol, day, detail,
+
+        const key = "event-watch:" + symbol + ":" + day;
+        let caseId = parent?.caseId;
+        if (!caseId) {
+          if (!research) throw Error("没有已订阅的研究假设");
+          caseId = this.db
+            .query<{ caseId: string }, [string, string]>(
+              `SELECT c.caseId FROM event_reviews e JOIN runs r USING(runId) JOIN cases c USING(caseId)
+             WHERE e.symbol=? AND e.briefId=? AND e.decisionId IS NULL AND c.closedAt IS NULL
+             ORDER BY e.day DESC LIMIT 1`,
+            )
+            .get(symbol, research.briefId)?.caseId;
+          if (!caseId) {
+            caseId = randomUUID();
+            const input: Submission = {
+              requestId: key,
+              symbol,
+              benchmark: "SPY",
+              model: research.model,
+              question: `复核 ${symbol} 原研究假设是否仍成立，说明证据、反证及下一步。`,
+              direction: null,
+              rules: [],
+              snapshot,
+            };
+            this.db.run("INSERT INTO cases(caseId,symbol,input,created) VALUES(?,?,?,?)", [
+              caseId,
+              symbol,
+              JSON.stringify(input),
+              this.timestamp(),
+            ]);
+          }
+        }
+        return this.enqueue(caseId, key, snapshot, parent?.runId ?? null, decisionId, undefined, {
+          kind: "event",
+          symbol,
+          day,
+          detail,
+          briefId: research?.briefId,
+          baseline,
         }).runId;
       })
       .immediate();
@@ -459,7 +530,7 @@ export class Ledger {
     return this.db
       .transaction(() => {
         const r = this.run(runId);
-        if (r.workflow === "event-watch@1") throw Error("事件复核不能脱离原线索刷新");
+        if (r.workflow === "event-watch@1" || r.workflow === "research-watch@1") throw Error("事件复核不能脱离原线索刷新");
         if (r.workflow === "intraday@1") throw Error("盘中核查不能脱离原报价刷新");
         if (r.replacementRunId) {
           if (digest(this.run(r.replacementRunId).snapshot) !== digest(snapshot)) throw new Error("Conflicting replacement");
@@ -553,10 +624,15 @@ export class Ledger {
     let alert: Alert | undefined | null;
     if (selected.workflow === "intraday@1")
       alert = this.db.query<Alert, [string]>("SELECT day,detail FROM intraday_reviews WHERE runId=?").get(runId);
-    if (selected.workflow === "event-watch@1")
-      alert = this.db.query<Alert, [string, string | null]>(
-        "SELECT 'event' AS kind,symbol,day,detail FROM event_reviews WHERE runId=? AND decisionId=?",
-      ).get(runId, baseDecisionId);
+    if (selected.workflow === "event-watch@1" || selected.workflow === "research-watch@1") {
+      const row = this.db
+        .query<
+          { symbol: string; day: string; detail: string; briefId: string | null; baseline: string | null },
+          [string, string | null]
+        >("SELECT symbol,day,detail,briefId,baseline FROM event_reviews WHERE runId=? AND decisionId IS ?")
+        .get(runId, baseDecisionId);
+      if (row) alert = { ...row, kind: "event", briefId: row.briefId ?? undefined, baseline: row.baseline ?? undefined };
+    }
     const check = () => {
       const latest = current(structuredClone(input));
       this.assertClaim(runId, claim);
@@ -564,10 +640,12 @@ export class Ledger {
         this.db.run("UPDATE runs SET state='waiting_human',error='Base decision changed' WHERE runId=?", [runId]);
         return false;
       }
-      if (alert?.kind === "event" && (
-        localParts(this.now(), "America/New_York").date !== alert.day ||
-        !baseDecisionId || !this.eventTarget(baseDecisionId, alert.day)
-      )) {
+      if (
+        alert?.kind === "event" &&
+        (localParts(this.now(), "America/New_York").date !== alert.day ||
+          (baseDecisionId && !this.eventTarget(baseDecisionId, alert.day)) ||
+          (alert.baseline && !this.researchTarget(alert.symbol, alert.day, alert.baseline)))
+      ) {
         this.db.run("UPDATE runs SET state='stale',error='事件复核监控已失效' WHERE runId=?", [runId]);
         return false;
       }
@@ -597,7 +675,16 @@ export class Ledger {
         .transaction(() => {
           if (!check()) return;
           if (outcome.kind === "decision") this.publish(caseId, runId, baseDecisionId, input, outcome);
-          const event = outcome.kind === "no_proposal" && baseDecisionId ? "review_needed" : outcome.kind;
+          if (alert?.kind === "event" && alert.briefId) {
+            let nextCheck = snapshot.day;
+            for (let i = 0; i < 5; i++) nextCheck = nextTradingDay(nextCheck);
+            this.db.run("UPDATE research_watches SET nextCheck=? WHERE symbol=? AND briefId=? AND state='active'", [
+              nextCheck,
+              alert.symbol,
+              alert.briefId,
+            ]);
+          }
+          const event = outcome.kind === "no_proposal" && (baseDecisionId || alert) ? "review_needed" : outcome.kind;
           this.db.run("INSERT INTO outbox VALUES(?,?,?)", [runId, event, this.timestamp()]);
           this.db.run("UPDATE runs SET state='done',result=?,leaseUntil=NULL WHERE runId=?", [JSON.stringify(outcome), runId]);
         })

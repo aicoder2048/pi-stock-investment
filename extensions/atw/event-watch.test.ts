@@ -3,8 +3,11 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { prevTradingDay } from "../market-hours";
+import type { Submission } from "./contracts";
 import { toCsv } from "../market-data";
 import { readEventWatch, scanEvents } from "./event-watch";
+import { subscribe as register } from "./research-watch";
 import { Ledger } from "./ledger";
 
 const day = "2026-07-06",
@@ -135,4 +138,264 @@ test("expired subscriptions never fetch, stale stories do not trigger and closin
     return { events: [lead], errors: [] };
   });
   expect(result).toMatchObject({ alerts: [], resumeRunIds: [], errors: [] });
+});
+
+function history() {
+  const sessions = [prev];
+  while (sessions.length < 21) sessions.unshift(prevTradingDay(sessions[0]));
+  for (const [symbol, c] of [
+    ["SPY", 300],
+    ["XYZ", 100],
+  ] as const)
+    writeFileSync(join(root, "data", symbol + ".csv"), toCsv(sessions.map((date) => ({ date, o: c, h: c, l: c, c, adj: c, v: 1234 }))));
+}
+
+function subscribe(nextCheck = day, created = prior) {
+  const ledger = new Ledger(path, () => now);
+  register(
+    ledger.db,
+    {
+      symbol: "XYZ",
+      briefId: "b".repeat(64),
+      created: iso(created),
+      thesis: "需求回升",
+      counter: "毛利率下降",
+      next: "查指引",
+      model: "test/model",
+    },
+    prev,
+    false,
+    now,
+  );
+  ledger.db.run("UPDATE research_watches SET nextCheck=?", [nextCheck]);
+  return ledger;
+}
+const current = (s: Submission) => s.snapshot;
+const reviewed = async () => ({ kind: "no_proposal", missing: "仍需跟进" }) as const;
+
+test("scheduled thesis check queues once without a news item or decision and advances only on completion", async () => {
+  const ledger = subscribe(prev);
+  using db = ledger.db;
+  history();
+  const before = readFileSync(path);
+  const preview = await scan([], false);
+  expect(preview.alerts[0].detail).toContain("复核到期");
+  expect(preview.resumeRunIds).toEqual([]);
+  expect(readFileSync(path)).toEqual(before);
+  const first = await scan([]);
+  expect(first.errors).toEqual([]);
+  expect(first.alerts).toEqual(preview.alerts);
+  expect(readEventWatch(db).items).toEqual([]);
+  const [id] = first.resumeRunIds;
+  expect((await scan([])).alerts).toEqual([]);
+  expect(db.query("SELECT nextCheck FROM research_watches").get()).toEqual({ nextCheck: prev });
+  await expect(ledger.resume(id, async () => ({ kind: "decision", action: "defer", quantity: 0, reason: "x" }), current)).rejects.toThrow(
+    "事件",
+  );
+  expect((await scan([])).resumeRunIds).toEqual([id]);
+  expect(db.query("SELECT nextCheck FROM research_watches").get()).toEqual({ nextCheck: prev });
+  const result = await ledger.resume(
+    id,
+    async (request) => {
+      expect(request).toMatchObject({
+        symbol: "XYZ",
+        model: "test/model",
+        rules: [],
+        direction: null,
+        review: { alert: true, intraday: false },
+        snapshot: { day: prev, close: 100, benchmarkClose: 300 },
+      });
+      expect(JSON.parse(request.review!.context!)).toMatchObject({
+        closed: prev,
+        events: [],
+        research: { thesis: "需求回升", counter: "毛利率下降", next: "查指引", due: true },
+      });
+      return reviewed();
+    },
+    current,
+  );
+  expect(result).toMatchObject({ workflow: "research-watch@1", baseDecisionId: null, state: "done" });
+  expect(db.query("SELECT nextCheck FROM research_watches").get()).toEqual({ nextCheck: "2026-07-10" });
+  expect(ledger.show(result.caseId)).toMatchObject({ decisions: [], watches: [], scores: [] });
+  expect((await scan([])).resumeRunIds).toEqual([]);
+  expect(() => ledger.refresh(id, result.snapshot)).toThrow("事件");
+});
+
+test("research-only material events retain primary evidence and retry missing local prices", async () => {
+  const ledger = subscribe(day, now - 120000);
+  using db = ledger.db;
+  const evidence = "Item 5.02 · management update";
+  const result = await scanEvents(root, true, now, async () => ({
+    events: [
+      { ...lead, evidence },
+      { ...lead, key: "old", published: iso(now - 180000) },
+    ],
+    errors: [],
+  }));
+  expect(result.alerts).toHaveLength(1);
+  expect(result.errors).toHaveLength(1);
+  expect(result.resumeRunIds).toEqual([]);
+  history();
+  const retry = await scan([]);
+  expect(retry.alerts).toEqual([]);
+  const [id] = retry.resumeRunIds;
+  expect(readEventWatch(db).items).toMatchObject([{ runId: id, evidence }]);
+  const run = await ledger.resume(
+    id,
+    async (request) => {
+      const detail = JSON.parse(request.review!.context!);
+      expect(detail.guidance).toContain("禁止执行");
+      expect(detail).toMatchObject({
+        research: { due: false },
+        events: [{ category: lead.category, evidence, url: lead.url, published: lead.published }],
+      });
+      return reviewed();
+    },
+    current,
+  );
+  expect(run.state).toBe("done");
+});
+
+test("a watched decision and research subscription share a single ET-day review and retain price watches", async () => {
+  const caseId = await setup();
+  const ledger = subscribe(prev);
+  using db = ledger.db;
+  const before = ledger.show(caseId);
+  const first = await scan();
+  expect(first.checked).toEqual(["XYZ"]);
+  expect(first.resumeRunIds).toHaveLength(1);
+  const [id] = first.resumeRunIds;
+  const result = await ledger.resume(
+    id,
+    async (request) => {
+      expect(JSON.parse(request.review!.context!)).toMatchObject({
+        events: [{ title: lead.title }],
+        research: { thesis: "需求回升", due: true },
+      });
+      return reviewed();
+    },
+    current,
+  );
+  expect(result).toMatchObject({ workflow: "event-watch@1", caseId, baseDecisionId: before.currentDecisionId, state: "done" });
+  expect(ledger.show(caseId)).toMatchObject({ decisions: before.decisions, watches: before.watches });
+  expect(db.query("SELECT nextCheck FROM research_watches").get()).toEqual({ nextCheck: "2026-07-10" });
+  expect((await scan()).resumeRunIds).toEqual([]);
+});
+
+test("a changed thesis invalidates a queued review before model invocation", async () => {
+  const ledger = subscribe(prev);
+  using db = ledger.db;
+  history();
+  const [id] = (await scan([])).resumeRunIds;
+  db.run("UPDATE research_watches SET thesis='new'");
+  const run = await ledger.resume(
+    id,
+    async () => {
+      throw Error("unexpected invocation");
+    },
+    current,
+  );
+  expect(run.state).toBe("stale");
+  expect(() => ledger.refresh(id, run.snapshot)).toThrow("事件");
+  expect(db.query("SELECT nextCheck FROM research_watches").get()).toEqual({ nextCheck: prev });
+});
+
+test("stopping a subscription during a review prevents commit and resumption", async () => {
+  const ledger = subscribe(prev);
+  using db = ledger.db;
+  history();
+  const [id] = (await scan([])).resumeRunIds;
+  const run = await ledger.resume(
+    id,
+    async () => {
+      db.run("UPDATE research_watches SET state='stopped'");
+      return reviewed();
+    },
+    current,
+  );
+  expect(run.state).toBe("stale");
+  expect(db.query("SELECT * FROM outbox").all()).toEqual([]);
+  expect((await scan()).checked).toEqual([]);
+});
+
+test("pre-subscription events keep a decision-only review and leave the later thesis untouched", async () => {
+  await setup();
+  const ledger = subscribe(day, now - 5000);
+  using db = ledger.db;
+  const [id] = (await scan()).resumeRunIds;
+  const run = await ledger.resume(
+    id,
+    async (request) => {
+      expect(JSON.parse(request.review!.context!).research).toBeUndefined();
+      return reviewed();
+    },
+    current,
+  );
+  expect(run.state).toBe("done");
+  expect(db.query("SELECT nextCheck FROM research_watches").get()).toEqual({ nextCheck: day });
+});
+
+test("legacy queued event reviews and their evidence survive preview and schema migration", async () => {
+  await setup();
+  const [id] = (await scan()).resumeRunIds;
+  using db = new Database(path);
+  db.exec(`
+    CREATE TABLE legacy_reviews AS SELECT symbol,day,decisionId,detail,runId FROM event_reviews;
+    DROP TABLE event_reviews;
+    ALTER TABLE legacy_reviews RENAME TO event_reviews;
+    CREATE TABLE legacy_items AS SELECT symbol,key,decisionId,detected,published,category,title,source,url,runId FROM event_items;
+    DROP TABLE event_items;
+    ALTER TABLE legacy_items RENAME TO event_items;`);
+  const before = readFileSync(path);
+  expect(readEventWatch(db).items[0].runId).toBe(id);
+  expect((await scan([], false)).errors).toEqual([]);
+  expect(readFileSync(path)).toEqual(before);
+  expect((await scan([])).resumeRunIds).toEqual([id]);
+  const ledger = new Ledger(db, () => now);
+  expect((await ledger.resume(id, reviewed, current)).state).toBe("done");
+  expect(readEventWatch(db).items[0].runId).toBe(id);
+  expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+});
+
+test("a targeted scan does not fetch, enqueue, resume or expire another symbol's run", async () => {
+  const ledger = subscribe(prev);
+  using db = ledger.db;
+  history();
+  register(
+    db,
+    { symbol: "ABC", briefId: "a".repeat(64), created: iso(prior), thesis: "test", counter: "risk", next: "watch", model: "test/model" },
+    prev,
+    false,
+    now,
+  );
+  const fetched: string[] = [];
+  const check = (symbol: string, at = now) =>
+    scanEvents(
+      root,
+      true,
+      at,
+      async (s) => {
+        fetched.push(s);
+        return { events: [], errors: [] };
+      },
+      symbol,
+    );
+  expect((await check("abc")).resumeRunIds).toEqual([]);
+  const [id] = (await check("XYZ")).resumeRunIds;
+  expect((await check("ABC", now + 5 * 3600000)).resumeRunIds).toEqual([]);
+  expect(db.query("SELECT state FROM runs WHERE runId=?").get(id)).toEqual({ state: "queued" });
+  expect(fetched).toEqual(["ABC", "XYZ", "ABC"]);
+});
+
+test("cancelled thesis checks cannot be resumed or refreshed, and expired subscriptions stop fetching", async () => {
+  const ledger = subscribe(prev);
+  using db = ledger.db;
+  history();
+  const [id] = (await scan([])).resumeRunIds;
+  const cancelled = ledger.cancel(id);
+  expect((await scan()).resumeRunIds).toEqual([]);
+  expect((await ledger.resume(id, reviewed, current)).state).toBe("cancelled");
+  expect(() => ledger.refresh(id, cancelled.snapshot)).toThrow("事件");
+  expect(db.query("SELECT nextCheck FROM research_watches").get()).toEqual({ nextCheck: prev });
+  expect((await scan([], true, Date.parse("2026-09-01T15:00:00Z"))).checked).toEqual([]);
 });
