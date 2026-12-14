@@ -74,7 +74,7 @@ case "$USING" in
 esac
 
 command -v uv >/dev/null && ok "uv 已安装（生成 PDF 报告）" || warn "没有 uv（PDF 报告用，可选）→ curl -LsSf https://astral.sh/uv/install.sh | sh"
-if [[ ${COMMITTEE_VOICE:-decision} != off && $(uname) == Darwin ]]; then
+if [[ ${COMMITTEE_VOICE:-brief} != off && $(uname) == Darwin ]]; then
   if [[ ${COMMITTEE_VOICE_ENGINE:-local} == edge ]]; then
     if command -v edge-tts >/dev/null && command -v afplay >/dev/null; then
       ok "在线语音已配置，播报文字会发送给微软"

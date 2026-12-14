@@ -126,8 +126,8 @@ just pi-pm deepseek       # DeepSeek：按量付费
 | `/atw:experts-grid active`、`/atw:experts-grid off` | 仅看工作中的专家、隐藏网格。重启后沿用 |
 | `/atw:ticker add META AMZN`、`/atw:ticker remove TSLA` | 管理自选（底部行情条） |
 | `/atw:ticker status`、`/atw:ticker off`、`/atw:ticker on` | 查看报价、关闭或打开行情条 |
-| `/atw:voice brief`、`/atw:voice full` | 研究与评估摘要、详细播报 |
-| `/atw:voice decision`、`/atw:voice changes` | 仅正式决议（默认）、仅变化和风险提醒 |
+| `/atw:voice brief`、`/atw:voice full` | 研究与评估摘要（默认）、详细播报 |
+| `/atw:voice decision`、`/atw:voice changes` | 仅正式决议、仅变化和风险提醒 |
 | `/atw:voice replay`、`/atw:voice status` | 重播本会话最近的简报或评估、查看设置 |
 | `/atw:voice all`、`/atw:voice off` | 连普通回答也读、关闭并停止播报 |
 | `/atw:voice local`、`/atw:voice edge` | Mac 本地合成、微软在线合成 |
@@ -141,7 +141,7 @@ just pi-pm deepseek       # DeepSeek：按量付费
 打开 `just pi-pm` 就有，不用设置：
 
 - **行情条**：界面底部显示大盘、BTC、ETH、你的自选和持仓，每 60 秒刷新。
-- **语音播报**　默认只读正式决议。用 `/atw:voice brief` 听研究摘要。Mac 默认在本地合成，启用 Edge 会把播报文字发送给微软。
+- **语音播报**　默认播报研究和评估摘要。Mac 在本地合成，输入 `/atw:voice edge` 可切换微软晓晓，播报文字会发送给微软。
 - **PDF 报告**：每份决议存到 `reports/`，例如 `120926-SPY-观望-173626.pdf`。
 - **议题账本**　正式评估写入 `.atw-review/ledger.sqlite`，对话简报单独保存。旧 `/report` 与 `/journal` 命令已退出这个会话。
 - **数据更新**：打开时在后台更新跟踪代码的日线。
@@ -160,7 +160,7 @@ just atw review ollama NVDA
 
 `just review` 已退役，请使用 `just atw review`。每只股票单独评估。终端显示判断和派工理由，议题写入 ATW 账本，更新 `reports/atw.html`。默认尝试生成 PDF，在 macOS 上通知和播报。可用 `COMMITTEE_REPORT=off`、`COMMITTEE_NOTIFY=off`、`COMMITTEE_VOICE=off` 分别关闭。
 
-没有 `portfolio.json` 时只交付研究判断。有有效持仓记录并形成合规草案时，风控和反方独立审查。快捷评估默认不设监控。加 `--follow` 后按第 5 和第 20 个交易日复评。自定义条件请用 [ATW 结构化议题](atw-cli.md)。
+评估时看板显示当前步骤、用时与本轮进度。`/atw:experts` 可查看分工。没有 `portfolio.json` 时只交付研究判断。有有效持仓记录并形成合规草案时，风控和反方独立审查。快捷评估默认不设监控。加 `--follow` 后按第 5 和第 20 个交易日复评。自定义条件请用 [ATW 结构化议题](atw-cli.md)。
 
 # ATW 定时值守
 
