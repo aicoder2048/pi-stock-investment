@@ -1,6 +1,7 @@
 import { earningsInput, latestEarnings, runMethod, type EarningsReview } from "./methods";
 import type { Assess, Market, Outcome, Snapshot, Step, Submission } from "./contracts";
-import { marketDays, prevTradingDay } from "../market-hours";
+import { lastClosedDate, localParts } from "../market-data";
+import { isTradingDay, marketDays, prevTradingDay } from "../market-hours";
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -76,6 +77,10 @@ CREATE TABLE IF NOT EXISTS intraday_reviews (
   decisionId TEXT NOT NULL REFERENCES decisions, day TEXT NOT NULL, detail TEXT NOT NULL,
   runId TEXT NOT NULL UNIQUE REFERENCES runs, PRIMARY KEY(decisionId,day)
 );
+CREATE TABLE IF NOT EXISTS event_reviews (
+  symbol TEXT NOT NULL, day TEXT NOT NULL, decisionId TEXT NOT NULL REFERENCES decisions, detail TEXT NOT NULL,
+  runId TEXT NOT NULL UNIQUE REFERENCES runs, PRIMARY KEY(symbol,day)
+);
 CREATE TABLE IF NOT EXISTS watch_checks (at TEXT NOT NULL, open INTEGER NOT NULL, hits TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox (
   runId TEXT PRIMARY KEY REFERENCES runs, event TEXT NOT NULL, created TEXT NOT NULL
@@ -114,6 +119,13 @@ type Run = {
   decisionId: string | null;
   replacementRunId: string | null;
 };
+type Alert = { day: string; detail: string } & ({ kind: "event"; symbol: string } | { kind?: never });
+
+function workflowFor(base: string | null, earnings?: EarningsReview, alert?: Alert | null) {
+  if (alert) return alert.kind === "event" ? "event-watch@1" : "intraday@1";
+  return earnings ? "earnings-event@1" : base ? "reassess@1" : "assess@1";
+}
+
 type Watch = { decisionId: string; ruleId: number; rule: string; cursor: string; previous: number; caseId: string };
 type Hit = { decisionId: string; ruleId: number; day: string; detected: string; evidence: object; runId: string | null };
 
@@ -294,11 +306,11 @@ export class Ledger {
     parentRunId: string | null,
     base: string | null,
     earnings?: EarningsReview,
-    alert?: { day: string; detail: string },
+    alert?: Alert,
   ) {
     const c = this.getCase(caseId);
     if (c.closedAt) throw new Error("Case is closed");
-    const workflow = alert ? "intraday@1" : earnings ? "earnings-event@1" : base ? "reassess@1" : "assess@1";
+    const workflow = workflowFor(base, earnings, alert);
     const runId = randomUUID();
     const fingerprint = digest({ workflow, input: { ...c.input, snapshot }, base, earnings, alert });
     this.db.run(
@@ -306,9 +318,45 @@ export class Ledger {
       VALUES(?,?,?,?,?,?,?,?,?)`,
       [runId, caseId, workflow, key, parentRunId, base, this.timestamp(), JSON.stringify(snapshot), fingerprint],
     );
-    if (alert) this.db.run("INSERT INTO intraday_reviews VALUES(?,?,?,?)", [base, alert.day, alert.detail, runId]);
+    if (alert?.kind === "event")
+      this.db.run("INSERT INTO event_reviews VALUES(?,?,?,?,?)", [c.symbol, alert.day, base, alert.detail, runId]);
+    else if (alert) this.db.run("INSERT INTO intraday_reviews VALUES(?,?,?,?)", [base, alert.day, alert.detail, runId]);
     if (earnings) this.db.run("INSERT INTO earnings_runs VALUES(?,?)", [runId, JSON.stringify(earnings)]);
     return { caseId, runId };
+  }
+
+  private eventTarget(decisionId: string, day: string) {
+    return this.db
+      .query<{ runId: string; caseId: string; symbol: string; created: string }, [string, string]>(
+        `SELECT d.runId,d.caseId,c.symbol,d.created FROM decisions d JOIN cases c USING(caseId)
+         WHERE d.decisionId=? AND c.currentDecisionId=d.decisionId AND c.closedAt IS NULL
+         AND EXISTS (SELECT 1 FROM watches w WHERE w.decisionId=d.decisionId AND w.state='armed'
+           AND json_extract(w.rule,'$.expires')>=?)`,
+      )
+      .get(decisionId, day);
+  }
+
+  eventReview(decisionId: string, day: string, detail: string, snapshot: Snapshot): string | null {
+    return this.db
+      .transaction(() => {
+        const parent = this.eventTarget(decisionId, day);
+        if (!parent) throw Error("原决议已无有效监控");
+        const now = this.now();
+        const last = lastClosedDate("yahoo", "America/New_York", now);
+        if (
+          day !== localParts(now, "America/New_York").date ||
+          snapshot.day !== (isTradingDay(last) ? last : prevTradingDay(last)) ||
+          !valid(snapshot, now) ||
+          Date.parse(snapshot.asOf) < Date.parse(parent.created) ||
+          !detail.trim()
+        ) throw Error("事件复核快照无效");
+        const { symbol } = parent;
+        if (this.db.query("SELECT 1 FROM event_reviews WHERE symbol=? AND day=?").get(symbol, day)) return null;
+        return this.enqueue(parent.caseId, "event-watch:" + symbol + ":" + day, snapshot, parent.runId, decisionId, undefined, {
+          kind: "event", symbol, day, detail,
+        }).runId;
+      })
+      .immediate();
   }
 
   intradayReview(decisionId: string, day: string, detail: string, capture: (parent: Snapshot) => Snapshot) {
@@ -411,6 +459,7 @@ export class Ledger {
     return this.db
       .transaction(() => {
         const r = this.run(runId);
+        if (r.workflow === "event-watch@1") throw Error("事件复核不能脱离原线索刷新");
         if (r.workflow === "intraday@1") throw Error("盘中核查不能脱离原报价刷新");
         if (r.replacementRunId) {
           if (digest(this.run(r.replacementRunId).snapshot) !== digest(snapshot)) throw new Error("Conflicting replacement");
@@ -501,15 +550,25 @@ export class Ledger {
     const { claim, caseId, baseDecisionId, snapshot } = selected;
     const input = { ...this.getCase(caseId).input, snapshot };
     const earnings = this.earningsReceipt(runId);
-    const alert =
-      selected.workflow === "intraday@1"
-        ? this.db.query<{ day: string; detail: string }, [string]>("SELECT day,detail FROM intraday_reviews WHERE runId=?").get(runId)
-        : undefined;
+    let alert: Alert | undefined | null;
+    if (selected.workflow === "intraday@1")
+      alert = this.db.query<Alert, [string]>("SELECT day,detail FROM intraday_reviews WHERE runId=?").get(runId);
+    if (selected.workflow === "event-watch@1")
+      alert = this.db.query<Alert, [string, string | null]>(
+        "SELECT 'event' AS kind,symbol,day,detail FROM event_reviews WHERE runId=? AND decisionId=?",
+      ).get(runId, baseDecisionId);
     const check = () => {
       const latest = current(structuredClone(input));
       this.assertClaim(runId, claim);
       if (this.getCase(caseId).currentDecisionId !== baseDecisionId) {
         this.db.run("UPDATE runs SET state='waiting_human',error='Base decision changed' WHERE runId=?", [runId]);
+        return false;
+      }
+      if (alert?.kind === "event" && (
+        localParts(this.now(), "America/New_York").date !== alert.day ||
+        !baseDecisionId || !this.eventTarget(baseDecisionId, alert.day)
+      )) {
+        this.db.run("UPDATE runs SET state='stale',error='事件复核监控已失效' WHERE runId=?", [runId]);
         return false;
       }
       if (earnings && !latestEarnings(this.db, earnings)) {
@@ -524,15 +583,16 @@ export class Ledger {
       return true;
     };
     try {
-      const workflow = alert ? "intraday@1" : earnings ? "earnings-event@1" : baseDecisionId ? "reassess@1" : "assess@1";
+      const workflow = workflowFor(baseDecisionId, earnings, alert);
       if (selected.workflow !== workflow || selected.fingerprint !== digest({ workflow, input, base: baseDecisionId, earnings, alert }))
         throw new Error("Invalid ATW evidence fingerprint");
       if (!this.db.transaction(check).immediate()) return this.run(runId);
       const context = baseDecisionId ? this.context(runId, baseDecisionId, earnings) : "";
       const request = structuredClone(input);
-      if (alert) request.review = { intraday: true, alert: true, context: alert.detail };
+      if (alert) request.review = { intraday: alert.kind !== "event", alert: true, context: alert.detail };
       const outcome = await assess(request, this.checkpoint(runId, claim, selected.fingerprint), context);
-      if (alert && outcome.kind !== "no_proposal") throw Error("盘中提醒不得替代原决议");
+      if (alert && outcome.kind !== "no_proposal")
+        throw Error(alert.kind === "event" ? "事件复核不得替代原决议" : "盘中提醒不得替代原决议");
       this.db
         .transaction(() => {
           if (!check()) return;
