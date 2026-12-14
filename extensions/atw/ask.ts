@@ -1,3 +1,4 @@
+import { watchBrief } from "./research-watch";
 import { reviewedFeedback } from "./feedback";
 import { catalog, plan } from "./skills";
 import { signals, type Move } from "./signals";
@@ -85,7 +86,7 @@ export async function ask(
   services: ResearchServices = researchServices,
 ): Promise<Brief> {
   const { brief } = await collectResearch(root, request, now, services, "brief", team);
-  saveBrief(root, brief);
+  saveBrief(root, brief, process.env, now);
   return brief;
 }
 
@@ -324,13 +325,20 @@ export async function collectResearch(
   return { brief, daily, feedback, topics };
 }
 
-export function saveBrief(root: string, brief: Brief) {
+export function saveBrief(root: string, brief: Brief, env = process.env, now = Date.now()) {
   const path = join(root, ".atw-review", "ledger.sqlite");
   const id = briefId(brief);
   const ledger = new Ledger(path);
   try {
     ledger.db.exec("CREATE TABLE IF NOT EXISTS briefs(id TEXT PRIMARY KEY,body TEXT NOT NULL)");
     ledger.db.query("INSERT OR REPLACE INTO briefs(id,body) VALUES(?,?)").run(id, JSON.stringify(brief));
+    if (env.ATW_RESEARCH_WATCH === "auto" && brief.experts && (brief.automatic || brief.manager?.host) && brief.synthesis) {
+      try {
+        watchBrief(ledger.db, root, brief, false, env, now);
+      } catch (error) {
+        console.warn("简报已保存，无法建立研究跟踪。", String(error));
+      }
+    }
     return id;
   } finally {
     ledger.db.close();

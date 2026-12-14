@@ -212,3 +212,43 @@ test("bound public excerpts and withhold holdings, local decision reasons, feedb
   expect(evidence).not.toMatch(/PRIVATE|approve|quantity|user@example.org|END/);
   expect(JSON.parse(evidence).synthesis.answer.refs).toEqual([1]);
 });
+
+import { manageWatches, readResearchWatches, subscribe } from "./research-watch";
+
+test("follow a checked Pi brief independently of proposals and respect an explicit stop", async () => {
+  const brief = await host();
+  const env = { PI_MODEL: "test/example", ATW_RESEARCH_WATCH: "auto" };
+  saveBrief(root, brief, {}, now);
+  using db = new Database(join(root, ".atw-review/ledger.sqlite"));
+  expect(readResearchWatches(db)).toEqual([]);
+  saveBrief(root, brief, env, now);
+  const [w] = readResearchWatches(db);
+  expect(w).toMatchObject({
+    symbol: "XYZ",
+    briefId: briefId(brief),
+    nextCheck: "2026-04-07",
+    expires: "2026-04-28",
+    state: "active",
+    model: "test/example",
+  });
+  expect(w.thesis).toContain("波动未放大");
+  expect(w.counter).toContain("样本有限");
+  expect(w.next).toContain("同业对比");
+  expect(db.query("SELECT * FROM decisions").all()).toEqual([]);
+  db.exec("UPDATE research_watches SET nextCheck='2026-04-14'");
+  manageWatches(db, root, ["stop", "xyz"]);
+  saveBrief(root, brief, env, now);
+  expect(readResearchWatches(db)[0].state).toBe("stopped");
+  expect(manageWatches(db, root, ["add", "xyz"], env, now)).toMatchObject({ state: "active", nextCheck: "2026-04-14" });
+  expect(() => manageWatches(db, root, ["add", "xyz"], env, now + 45 * 86400000)).toThrow("20 个交易日");
+  db.exec("UPDATE briefs SET body=json_set(body,'$.summary','changed')");
+  expect(() => manageWatches(db, root, ["add", "xyz"], env, now)).toThrow("校验");
+});
+
+test("research enrollment uses the last market session through US holidays and rejects future baselines", () => {
+  using db = new Database(":memory:");
+  const created = "2026-07-06T15:00:00Z";
+  const basis = { symbol: "XYZ", created, briefId: "run-abc", model: "test/example", thesis: "观察", counter: "待核", next: "复核" };
+  expect(() => subscribe(db, basis, "2026-07-02", false, Date.parse(created) - 1)).toThrow("日期");
+  expect(subscribe(db, basis, "2026-07-02", false, Date.parse(created)).nextCheck).toBe("2026-07-10");
+});

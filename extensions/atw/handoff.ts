@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { isTradingDay, prevTradingDay } from "../market-hours";
 import { lastClosedDate } from "../market-data";
 import type { Brief } from "./ask";
 import type { Snapshot } from "./contracts";
@@ -39,13 +40,18 @@ function readBrief(root: string, id: string): Brief {
   throw Error("研究简报不存在、过长或内容校验失败。");
 }
 
+export function closedSession(ms: number) {
+  const day = lastClosedDate("yahoo", "America/New_York", ms);
+  return isTradingDay(day) ? day : prevTradingDay(day);
+}
+
 function sessionTime(time: string, day: string) {
   const ms = Date.parse(time);
   if (
     typeof time !== "string" ||
     !Number.isFinite(ms) ||
     new Date(ms).toISOString() !== time.replace(/(T\d\d:\d\d:\d\d)Z$/, "$1.000Z") ||
-    lastClosedDate("yahoo", "America/New_York", ms) !== day
+    closedSession(ms) !== day
   )
     throw Error("研究简报、上下文或评估快照的时间无效或交易日不符。");
   return ms;
@@ -100,8 +106,7 @@ function evidenceStep(step: Brief["steps"][number], ref: number, created: string
   };
 }
 
-export function loadHandoff(root: string, id: string, symbol: string, snapshot: Snapshot): Handoff {
-  const brief = readBrief(root, id);
+export function validateBrief(brief: Brief, symbol: string, snapshot: Pick<Snapshot, "asOf" | "day" | "close">) {
   const { question, created, steps, manager, synthesis } = brief;
   if (brief.symbol !== symbol || typeof question !== "string" || question.length > 2000 || parseIntent(question).symbol !== symbol)
     throw Error("研究简报与评估标的或问题不匹配。");
@@ -132,6 +137,15 @@ export function loadHandoff(root: string, id: string, symbol: string, snapshot: 
   if (brief.summary !== answer.text || (!host && manager.gaps.includes(answer.text))) throw Error("研究简报未交付一致且有依据的判断。");
   if (!Array.isArray(manager.tasks) || trace!.weights.some(({ ref }) => !manager.tasks.some((task) => task.ref === ref)))
     throw Error("专家意见与研究经理分工不符。");
+  return { answer, reason, challenge, next, trace };
+}
+
+export function loadHandoff(root: string, id: string, symbol: string, snapshot: Snapshot): Handoff {
+  const brief = readBrief(root, id);
+  const { answer, reason, challenge, next, trace } = validateBrief(brief, symbol, snapshot);
+  const { manager: report, created, question, steps } = brief;
+  const manager = report!;
+  const { host } = manager;
   const limitations = manager.gaps.map((gap) => excerpt(gap));
   const { driver, hypotheses, weights } = trace!;
   const evidence = JSON.stringify(
