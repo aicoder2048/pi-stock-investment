@@ -71,3 +71,68 @@ test("service failures preserve the baseline without disclosing the exception", 
   expect(result.reason).not.toContain("private");
   expect(result.jobs).toEqual(baseline);
 });
+
+test("same-session handoffs limit dispatch to the two most consequential distinct gaps", async () => {
+  const gaps = ["缺失当季自由现金流", "缺少监管听证原文", "缺少同期板块对照"];
+  const jobs = [
+    { expert: "news", gap: 2, purpose: "核对听证记录与首次发布时刻" },
+    { expert: "fundamental", gap: 1, purpose: "核对当季现金流量表" },
+    { ...job, gap: 3 },
+  ];
+  let prompt = "";
+  const result = await chooseTeam({ ...input, gaps }, async (p) => {
+    prompt = p;
+    return { reason: "优先核实听证和现金流。", jobs };
+  });
+  expect(result.jobs.map((j) => j.expert)).toEqual(["news", "fundamental"]);
+  expect(result.jobs[0].purpose).toContain(gaps[1]);
+  expect(result.jobs[0].purpose).not.toContain(gaps[0]);
+  expect(result.jobs[1].purpose).toContain(gaps[0]);
+  expect(result.reason).toContain("复用");
+  expect(result.reason).toContain("暂缓");
+  expect(prompt).not.toContain("单股评估必查");
+  expect(prompt).toContain("最多选 2 位");
+  expect(prompt).toContain(gaps[2]);
+  const duplicate = await chooseTeam({ ...input, gaps }, async () => ({
+    reason,
+    jobs: [jobs[0], { ...job, gap: 2 }, jobs[1]],
+  }));
+  expect(duplicate.jobs).toEqual(result.jobs);
+});
+
+test("reuse allows a reasoned stop and never repeats the core when the plan fails validation", async () => {
+  const gaps = ["缺少听证原文", "缺失可比估值"];
+  const stop = "现有工具无法读取听证原文或补录事前预期，缺口保留。";
+  const noChecks = await chooseTeam({ ...input, gaps }, async () => ({ reason: stop, jobs: [] }));
+  expect(noChecks).toMatchObject({ source: "ai", jobs: [] });
+  expect(noChecks.reason).toContain(stop);
+  for (const reply of [null, { reason, jobs: [{ ...job, gap: 3 }] }, { reason, jobs: [job] }, { reason: "", jobs: [] }]) {
+    const invalid = await chooseTeam({ ...input, gaps }, async () => reply);
+    expect(invalid).toMatchObject({ source: "fallback", jobs: [] });
+    expect(invalid.reason).toContain("缺口");
+  }
+  const ready = await chooseTeam({ ...input, gaps: [] }, async () => ({
+    reason,
+    jobs: researchExperts.map((expert) => ({ expert, purpose: "独立核对资料来源" })),
+  }));
+  expect(ready.jobs).toHaveLength(2);
+  const unavailable = await chooseTeam({ ...input, gaps }, async () => {
+    throw Error("private");
+  });
+  expect(unavailable.jobs).toEqual([]);
+  expect(unavailable.reason).not.toContain("private");
+});
+
+test("a clean brief keeps independent checks if the manager gives no usable plan", async () => {
+  for (const generate of [
+    async () => "invalid",
+    async () => {
+      throw Error("offline");
+    },
+  ]) {
+    const plan = await chooseTeam({ ...input, gaps: [] }, generate);
+    expect(plan.source).toBe("fallback");
+    expect(plan.jobs).toEqual(baseline.slice(0, 2));
+    expect(plan.reason).toContain("独立核查");
+  }
+});

@@ -61,11 +61,13 @@ function events(change: Record<string, unknown>) {
 }
 
 function example(
-  { change = {}, risk = "缩仓批准", red = "方案成立", input = submission } = {} as {
+  { change = {}, risk = "缩仓批准", red = "方案成立", input = submission, context = "前次决议", plan } = {} as {
     change?: Record<string, unknown>;
     risk?: string;
     red?: string;
     input?: Submission;
+    context?: string;
+    plan?: unknown;
   },
 ) {
   const calls: string[] = [];
@@ -73,7 +75,8 @@ function example(
   const worker: AssessmentWorker = async (stage, prompt) => {
     prompts.set(stage, prompt);
     calls.push(stage);
-    expect(prompt).toContain("前次决议");
+    if (context) expect(prompt).toContain(context);
+    if (stage === "planner" && plan) return { report: JSON.stringify(plan) };
     const base = { symbol: "XYZ", reason: "依据" };
     if (stage === "draft") return { report: JSON.stringify(draft) };
     if (stage === "risk")
@@ -90,7 +93,7 @@ function example(
     if (stage === "decision") return { report: JSON.stringify({ ...base, action: "approve", quantity: 8, redTeamResponse: "回应" }) };
     return { report: stage + " 独立报告" };
   };
-  return { calls, prompts, result: createAssess(".", worker)(input, (_key, work) => work(), "前次决议") };
+  return { calls, prompts, result: createAssess(".", worker)(input, (_key, work) => work(), context) };
 }
 
 test("ledger inputs reject a conflicting investment target but allow a comparison", () => {
@@ -291,4 +294,69 @@ test("unlocked drafts cannot receive approval against the opposite scoring direc
   expect(await conflict.result).toMatchObject({ kind: "no_proposal" });
   expect(conflict.calls).not.toContain("risk");
   expect(await example({ input: { ...input, direction: null } }).result).toMatchObject({ action: "approve" });
+});
+
+test("only a first review of the same current question reuses limited research, with both reviewers and the deferral intact", async () => {
+  const handoff = {
+    id: "a".repeat(64),
+    question: submission.question,
+    origin: "host" as const,
+    created: "2026-01-02T21:50:00Z",
+    evidence: "原简报经核对的行情记录",
+    limitations: ["未取得本季现金流量表"],
+  };
+  const input = { ...submission, handoff };
+  const first = example({ input, context: "", plan: { reason: "原始报表尚未发布，无法补查。", jobs: [] } });
+  expect(await first.result).toMatchObject({ action: "defer", quantity: 0 });
+  expect(first.calls).toEqual(["planner", "draft", "risk", "redteam", "decision"]);
+  expect(first.prompts.get("draft")).toContain(handoff.evidence);
+  expect(first.prompts.get("draft")).toContain("原始报表尚未发布");
+  for (const patch of [
+    { context: "前次决议" },
+    { input: { ...input, question: "另一问题" } },
+    { input: { ...input, handoff: { ...handoff, created: "2025-12-31T22:00:00Z" } } },
+    { input: { ...input, review: { intraday: true } } },
+  ]) {
+    const review = example({ input, context: "", plan: { reason: "不再复查。", jobs: [] }, ...patch });
+    await review.result;
+    expect(review.calls.slice(1, 4)).toEqual(["technical", "fundamental", "news"]);
+  }
+});
+
+test("a research-only handoff sends the targeted gap to the reviewer and the prior evidence to the PM", async () => {
+  const calls: string[] = [];
+  const limitations = ["现金流缺少同期数据", "实际出席国会听证的记录待确认"];
+  const evidence = "此前的独立研究摘要";
+  const assess = createAssess(".", async (stage, prompt) => {
+    calls.push(stage);
+    if (stage === "planner") {
+      return {
+        report: JSON.stringify({
+          reason: "只有听证时间能用新披露核实，现金流仍待披露。",
+          jobs: [{ expert: "news", gap: 2, purpose: "核对听证出席名单与公开时间" }],
+        }),
+      };
+    }
+    if (stage === "news") {
+      expect(prompt).toContain(limitations[1]);
+      expect(prompt).not.toContain(limitations[0]);
+      expect(prompt).not.toContain(evidence);
+      return { report: "未取得出席名单" };
+    }
+    expect(prompt).toContain(evidence);
+    expect(prompt).toContain("未取得出席名单");
+    return { report: "仍缺少出席证据" };
+  });
+  const result = await assess(
+    {
+      ...submission,
+      snapshot: { ...snapshot, portfolioHash: null },
+      review: { intraday: false },
+      handoff: { id: "a".repeat(64), created: snapshot.asOf, origin: "host", question: submission.question, evidence, limitations },
+    },
+    (_key, work) => work(),
+    "",
+  );
+  expect(result.kind).toBe("no_proposal");
+  expect(calls).toEqual(["planner", "news", "draft"]);
 });

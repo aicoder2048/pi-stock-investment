@@ -44,6 +44,7 @@ export function createAssess(root: string, worker?: AssessmentWorker): Assess {
     const currentBrief = prior && lastClosedDate("yahoo", "America/New_York", Date.parse(prior.created)) === snapshot.day;
     if (submission.review?.context) context += "\n复查背景（仅供核实）" + submission.review.context;
     if (submission.review?.intraday) context += "\n盘中紧急复查。标明盘中报价的时间和来源，不可用它替代已收盘的日线。";
+    const reuse = currentBrief && prior.question === question && !context && Date.parse(prior.created) <= Date.parse(snapshot.asOf);
     const component = {
       instruction: submission.backtest
         ? "技术组件规则已经冻结，草案须同方向、持有期一致。无法成案请给出 missing。BT_PLAN " + JSON.stringify(submission.backtest)
@@ -97,7 +98,7 @@ export function createAssess(root: string, worker?: AssessmentWorker): Assess {
           facts,
           baseline,
           formal: true,
-          reusable: !!currentBrief && !prior?.limitations.length && prior?.question === question,
+          gaps: reuse ? prior.limitations : undefined,
         },
         (prompt) => chairAnswer("分工", prompt, input, root),
       );
@@ -111,6 +112,7 @@ export function createAssess(root: string, worker?: AssessmentWorker): Assess {
       if (report.task?.expert !== expert || !report.result?.ok || !report.report?.trim()) throw new Error("研究检查点无效");
       reports.push(report);
     }
+    if (reuse) input.context += "\n研究经理的复用与补查说明（仅供核实）" + roster.reason + " 未复核的缺口仍须保留。";
     if (prior) {
       input.context += "\n以下为此前研究，作为待核证据，不能替代本轮审查。说明采纳与否，旧结论不可当作当前事实。\n" + prior.evidence;
     }
