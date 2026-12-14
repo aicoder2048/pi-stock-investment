@@ -21,7 +21,7 @@ AI 研究经理按问题和证据选择专家，投资经理解释取舍。Skill
 | pi（agent 框架） | `npm i -g @earendil-works/pi-coding-agent` |
 | just、bun | `brew install just`；bun 的安装命令见 bun.sh 首页 |
 | 项目本身 | `git clone https://github.com/aicoder2048/pi-stock-investment.git`，进目录后 `bun install` |
-| uv、edge-tts（可选） | PDF 报告和语音播报：`uv tool install edge-tts` |
+| uv、edge-tts（可选） | PDF 报告和可选的在线语音：`uv tool install edge-tts` |
 
 还需要一个模型，三选一：
 
@@ -126,7 +126,11 @@ just pi-pm deepseek       # DeepSeek：按量付费
 | `/atw:experts-grid active`、`/atw:experts-grid off` | 仅看工作中的专家、隐藏网格。重启后沿用 |
 | `/atw:ticker add META AMZN`、`/atw:ticker remove TSLA` | 管理自选（底部行情条） |
 | `/atw:ticker status`、`/atw:ticker off`、`/atw:ticker on` | 查看报价、关闭或打开行情条 |
-| `/atw:voice on`、`/atw:voice all`、`/atw:voice off` | 只播决议、每个答复都播、关闭 |
+| `/atw:voice brief`、`/atw:voice full` | 研究与评估摘要、详细播报 |
+| `/atw:voice decision`、`/atw:voice changes` | 仅正式决议（默认）、仅变化和风险提醒 |
+| `/atw:voice replay`、`/atw:voice status` | 重播本会话最近的简报或评估、查看设置 |
+| `/atw:voice all`、`/atw:voice off` | 连普通回答也读、关闭并停止播报 |
+| `/atw:voice local`、`/atw:voice edge` | Mac 本地合成、微软在线合成 |
 | `/atw:review` | 输入 `/atw:review NVDA` 评估本会话刚交付的简报。加 `--follow` 预约决议后的复评 |
 | `/atw:data status`、`/atw:data update` | 查看或更新市场数据库 |
 
@@ -137,7 +141,7 @@ just pi-pm deepseek       # DeepSeek：按量付费
 打开 `just pi-pm` 就有，不用设置：
 
 - **行情条**：界面底部显示大盘、BTC、ETH、你的自选和持仓，每 60 秒刷新。
-- **语音播报**：出决议时，用晓晓女声读出结论和执行计划的前几条（macOS）。
+- **语音播报**　默认只读正式决议。用 `/atw:voice brief` 听研究摘要。Mac 默认在本地合成，启用 Edge 会把播报文字发送给微软。
 - **PDF 报告**：每份决议存到 `reports/`，例如 `120926-SPY-观望-173626.pdf`。
 - **议题账本**　正式评估写入 `.atw-review/ledger.sqlite`，对话简报单独保存。旧 `/report` 与 `/journal` 命令已退出这个会话。
 - **数据更新**：打开时在后台更新跟踪代码的日线。

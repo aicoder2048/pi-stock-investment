@@ -16,6 +16,32 @@
 
 以前使用 `just pi-run --skill skills/trader-mode -e extensions/committee.ts` 的用户可以直接改用 `just atw pi`。两条命令加载相同的研究工具和送审流程。
 
+### 语音简报
+
+启动 `just atw pi` 后，在输入框依次输入以下内容。第一条开启摘要，第二条发起研究。等研究交付后，后两条用原有资料重播详细版，不再调用模型。
+
+```text
+/atw:voice brief
+研究 NVDA 最近两周的异动
+/atw:voice full
+/atw:voice replay
+```
+
+| 模式 | 何时播报 |
+|---|---|
+| `decision` 或 `on` | 默认只读正式决议。批准的方案才读进场价、止损、核准数量和持有期。 |
+| `brief` | 已保存的研究、评估和风险提醒，研究摘要约半分钟，实际时长随内容和语速变化。 |
+| `full` | 详细版，按可用资料讲解判断、涨跌归因、证据、风险、分歧和下一步。 |
+| `changes` | 对比已有决议，读出实质变化和新的盘中提醒。首次决议没有对照，保持静默。 |
+| `all` | 另读普通回答的首段正文。保存简报的同一轮只读一次。 |
+| `off` | 停止并关闭本会话的播报，包括从这里送审的结果。 |
+
+`/atw:voice status` 查看当前设置。`replay` 只保留当前会话最近一份研究或评估，不保存音频。旧命令 `/voice` 也可用。进入新会话后使用环境设置。独立终端和定时任务读取项目 `.env`，例如 `COMMITTEE_VOICE=brief`，不跟随某个 Pi 窗口的开关。研究预览、校验和定时演练不播报。
+
+默认使用 macOS 自带的 Tingting，`/atw:voice local` 可切回本地。用 `say -v '?'` 查看系统声音，`COMMITTEE_VOICE_LOCAL_NAME` 指定本地声音。语音合成无需联网，研究本身仍可能调用外部模型和行情服务。
+
+`/atw:voice edge` 经确认后启用微软在线语音，播报内容可能包括股票代码、价格和仓位。要为独立命令启用，请安装 `uv tool install edge-tts` 并设 `COMMITTEE_VOICE_ENGINE=edge`。可用 `COMMITTEE_VOICE_NAME` 选声音。本地播放失败时不会自动转到在线服务。
+
 终端也可以一次完成研究和送审，模型调用会产生额外费用。
 
 ```sh

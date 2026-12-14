@@ -74,7 +74,17 @@ case "$USING" in
 esac
 
 command -v uv >/dev/null && ok "uv 已安装（生成 PDF 报告）" || warn "没有 uv（PDF 报告用，可选）→ curl -LsSf https://astral.sh/uv/install.sh | sh"
-command -v edge-tts >/dev/null && ok "edge-tts 已安装（投委会决议语音播报）" || warn "没有 edge-tts（语音播报用，可选）→ uv tool install edge-tts"
+if [[ ${COMMITTEE_VOICE:-decision} != off && $(uname) == Darwin ]]; then
+  if [[ ${COMMITTEE_VOICE_ENGINE:-local} == edge ]]; then
+    if command -v edge-tts >/dev/null && command -v afplay >/dev/null; then
+      ok "在线语音已配置，播报文字会发送给微软"
+    else
+      warn "在线语音需要 edge-tts 和 afplay，可用 uv tool install edge-tts 安装合成工具"
+    fi
+  else
+    command -v say >/dev/null && ok "本地语音可用（macOS say）" || warn "没有找到 macOS say，请检查系统语音"
+  fi
+fi
 if [ -n "${POLYGON_API_KEY:-}" ]; then
   code=$(curl -s -o /dev/null -w "%{http_code}" -m 10 -H "Authorization: Bearer ${POLYGON_API_KEY}" "https://api.polygon.io/v3/snapshot/options/SPY?limit=1")
   [ "$code" = 200 ] && ok "Massive 期权数据可用（隐含波动率历史）" || warn "POLYGON_API_KEY 用不了期权快照（HTTP ${code}）：隐含波动率历史会显示没拿到，其他照常"

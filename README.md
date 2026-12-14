@@ -36,7 +36,7 @@ AI 研究经理按问题和证据选择专家，投资经理解释取舍。Skill
 | [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) | `npm i -g @earendil-works/pi-coding-agent` | 运行投委会的 agent 框架 |
 | just、bun | `brew install just`；`curl -fsSL https://bun.sh/install \| bash` | 命令行入口、运行脚本和测试 |
 | 一个模型（三选一） | 见下 | |
-| uv、edge-tts（可选） | `curl -LsSf https://astral.sh/uv/install.sh \| sh`；`uv tool install edge-tts` | PDF 报告、语音播报 |
+| uv、edge-tts（可选） | `curl -LsSf https://astral.sh/uv/install.sh \| sh`；`uv tool install edge-tts` | PDF 报告、可选的在线语音 |
 
 **模型**（第一次建议用云端，最省事）：
 
@@ -147,7 +147,11 @@ PI_MODEL=openai-codex/gpt-6.2-astra just pi-pm   # 其他模型写全名
 | `/atw:ticker status` | 行情条的每个报价和数据时间 |
 | `/atw:ticker add META AMZN` / `/atw:ticker remove TSLA` | 加入 / 移出自选（可一次多个；查不到的代码不会加入） |
 | `/atw:ticker off` / `/atw:ticker on` | 关闭 / 打开行情条 |
-| `/atw:voice on` / `/atw:voice all` / `/atw:voice off` / `/atw:voice status` | 语音：只播决议（默认）/ 每个答复都播 / 关闭 / 查看 |
+| `/atw:voice brief`、`/atw:voice full` | 研究与评估摘要、详细播报 |
+| `/atw:voice decision`、`/atw:voice changes` | 仅正式决议（默认）、仅变化和风险提醒 |
+| `/atw:voice replay`、`/atw:voice status` | 重播本会话最近的简报或评估、查看设置 |
+| `/atw:voice all`、`/atw:voice off` | 连普通回答也读、关闭并停止播报 |
+| `/atw:voice local`、`/atw:voice edge` | Mac 本地合成、微软在线合成 |
 | `/atw:review` | 输入 `/atw:review NVDA` 评估本会话刚交付的简报。加 `--follow` 预约决议后的复评 |
 | `/atw:data status` | 市场数据库：每个代码的行数和日期范围 |
 | `/atw:data update` / `/atw:data update all` / `/atw:data update NVDA AAPL` | 更新跟踪中的代码 / 全部 CSV / 指定代码 |
@@ -155,7 +159,7 @@ PI_MODEL=openai-codex/gpt-6.2-astra just pi-pm   # 其他模型写全名
 ### 自动功能（不用设置）
 
 - **行情条**（底部）：大盘、BTC、ETH、你的自选和持仓，每 60 秒刷新。
-- **语音播报**：出决议时用晓晓女声读结论和执行计划（macOS；文字会发给微软语音服务）。`COMMITTEE_VOICE=off` 关闭。
+- **语音播报**　默认只读正式决议。用 `/atw:voice brief` 听研究摘要。Mac 默认在本地合成，启用 Edge 会把播报文字发送给微软。
 - **PDF 报告**：每次决议存到 `reports/`，如 `120926-SPY-观望-173626.pdf`。`COMMITTEE_REPORT=off` 关闭。
 - **议题账本**　正式评估写入 `.atw-review/ledger.sqlite`，对话简报单独保存。旧 `/report` 与 `/journal` 命令已退出这个会话。
 - **数据更新**：打开时后台更新跟踪代码的日线。`COMMITTEE_DATA_AUTO=off` 关闭。
