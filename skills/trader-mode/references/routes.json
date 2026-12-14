@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "rules": [
+    {"expert":"fundamental","when":["earnings","valuation","review"],"purpose":"检查业绩与盈利质量。没有事前预期时不得断言超预期。"},
+    {"expert":"news","when":["earnings","event","moves"],"purpose":"核实公告日期、事件发生日、报道日和异动日，区分原文、标题与推测。逐日说明能和不能解释的波动，评估治理与合规风险。"},
+    {"expert":"sentiment","when":["sentiment"],"purpose":"用 sf_positioning、sf_options、sf_mood 核对资金、做空与期权拥挤度。标明滞后，当前快照不能倒推异动日资金流。"},
+    {"expert":"macro","when":["macro","index"],"purpose":"核对行业、基准与利率环境，区分共同风险与个股特有变化。"},
+    {"expert":"technical","when":["stress","investment","price","backtest"],"purpose":"对比市场与个股走势，检查异常波动和样本局限。"}
+  ],
+  "focus": {
+    "valuation":"核对估值口径、盈利预期和隐含增长。",
+    "cash":"用 fa_financials 核对本季现金流，不能用上季度替代。",
+    "backtest":"核对样本、成本和择时对照，区分模拟与成交。"
+  }
+}
