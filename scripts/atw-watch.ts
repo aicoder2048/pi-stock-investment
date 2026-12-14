@@ -7,6 +7,7 @@ import { Ledger } from "../extensions/atw/ledger";
 import { currentSnapshot } from "../extensions/atw/inputs";
 import { createAssess } from "../extensions/atw/assess";
 import { ROOT } from "../extensions/market-data";
+import { announceVoice } from "../extensions/lib/playback";
 import { deliver } from "./atw-review";
 import { writeBoard } from "./atw-dashboard";
 
@@ -55,7 +56,12 @@ export async function runWatch(root: string, session: Session, apply: boolean, r
   const path = join(root, ".atw-review", "ledger.sqlite");
   const result = session === "intraday" ? await intraday(root, apply) : await afterClose(root, apply);
   const errors = "errors" in result ? [...result.errors] : [];
-  if (apply && "alerts" in result && result.alerts.length) notify(result.alerts.map((a) => a.detail).join("；"));
+  if (apply && "alerts" in result && result.alerts.length) {
+    const alerts = result.alerts.map((a) => a.detail);
+    notify(alerts.join("；"));
+    const title = "盘中提醒，" + alerts.length + " 项条件触发。";
+    await announceVoice({ kind: "alert", brief: title + alerts[0], full: title + alerts.slice(0, 5).join("。") });
+  }
   if (apply && existsSync(path) && (!("open" in result) || result.open)) {
     const ledger = new Ledger(path);
     try {

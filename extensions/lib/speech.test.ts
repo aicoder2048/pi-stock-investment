@@ -97,7 +97,7 @@ const approved = {
   entry: 145.5,
   stop: 130,
   holdingDays: 20,
-} satisfies BoardRun & { entry: number; stop: number; holdingDays: number };
+} satisfies BoardRun;
 
 test("approval reads only the recorded terms, alongside both reviews and the reason", () => {
   const item = reviewSpeech("XYZ", approved);
@@ -187,12 +187,12 @@ test("all sections compete for the space left after short fields have been read"
     ...brief,
     synthesis: {
       answer: long,
-      reason: long,
-      next: long,
-      challenge: long,
-      trace: { driver: long, hypotheses: [], weights: [2, 3].map((ref) => ({ ref, use: "保留", why: long.text })) },
+      reason: point("依据" + long.text),
+      next: point("复查" + long.text),
+      challenge: point("风险" + long.text),
+      trace: { driver: point("归因" + long.text), hypotheses: [], weights: [2, 3].map((ref) => ({ ref, use: "保留", why: long.text })) },
     },
-    manager: { status: "conflict", headline: "暂缓", gaps: [long.text], conflicts: [long.text], tasks: [], checks: [] },
+    manager: { status: "conflict", headline: "暂缓", gaps: ["缺失" + long.text], conflicts: ["冲突" + long.text], tasks: [], checks: [] },
   });
   expect(item.brief.length).toBeLessThanOrEqual(155);
   expect(item.full.length).toBeLessThanOrEqual(800);
@@ -211,4 +211,22 @@ test("a change in verdict identifies the old review without repeating an unchang
   const item = reviewSpeech("XYZ", { ...approved, risk: "批准" }, approved);
   expect(item.full).toContain("上次风控缩仓批准");
   expect(item.full.match(/6股/g)).toHaveLength(1);
+});
+
+test("a repeated PM conclusion is read once, even with formatting and punctuation", () => {
+  const answer = point("行业影响仍待核查。");
+  const item = researchSpeech({ ...brief, synthesis: { ...brief.synthesis!, answer, reason: point("**行业影响仍待核查**"), challenge: answer } });
+  for (const text of [item.brief, item.full]) {
+    expect(text.match(/行业影响仍待核查/g)).toHaveLength(1);
+    expect(text).toContain("核对下季指引");
+  }
+});
+
+test("a change to a rejected or deferred draft alone is silent", () => {
+  for (const action of ["reject", "defer"]) {
+    const prior = { ...approved, action, quantity: 0 };
+    const item = reviewSpeech("XYZ", { ...prior, entry: 155, stop: 125, holdingDays: 14 }, prior);
+    expect(item.changed).toBe(false);
+    expect(item.full).not.toMatch(/进场价|止损价|持有期/);
+  }
 });

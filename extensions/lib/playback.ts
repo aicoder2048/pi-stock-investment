@@ -48,7 +48,7 @@ async function speak(text: string, engine: VoiceEngine, signal: AbortSignal) {
   try {
     const file = join(dir, "speech.txt");
     const voice = voiceName(engine);
-    const options = { signal, timeout: 120_000, killSignal: "SIGKILL" as const };
+    const options = { signal, timeout: 300_000, killSignal: "SIGKILL" as const };
     writeFileSync(file, text, { mode: 0o600 });
     if (engine === "edge") {
       const audio = join(dir, "speech.mp3");

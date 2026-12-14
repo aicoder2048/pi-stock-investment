@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { hostSchema, researchExperts } from "./atw/schemas";
+import { voiceEvent, type VoiceItem } from "./lib/voice-item";
 import { registerAtwCommand } from "./lib/atw-command";
 import { EXPERTS, registerCommittee, runProcess } from "./committee";
 import type { CommitteePhase } from "./committee-board";
@@ -47,6 +48,9 @@ function registerResearchSkills(pi: ExtensionAPI) {
 
 export function registerResearch(pi: ExtensionAPI, root: string) {
   registerResearchSkills(pi);
+  const publish = (sessionId: string, item?: VoiceItem) => {
+    if (item) pi.events?.emit(voiceEvent, { sessionId, item });
+  };
   const contexts = new Map<string, string>();
   const phases = new Map<string, CommitteePhase>();
   const refresh = registerCommittee(pi, root, (key) => phases.get(key) ?? { stage: "research" });
@@ -104,7 +108,7 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
       const checking = { stage: "research" } as const;
       update(key, checking);
       if (contexts.get(key) !== args.contextId) throw Error("请先在本会话获取对应的研究资料。");
-      const result = await invoke(["brief", "-"], signal, JSON.stringify(args));
+      const { voice, ...result } = await invoke(["brief", "-", "--pi"], signal, JSON.stringify(args));
       if (phases.get(key) !== checking) throw Error("本会话的研究资料已改变，请重新核查。");
       if (result.saved && result.hasClose && result.answer && result.status !== "conflict") {
         update(key, { stage: "ready", symbol: result.symbol, id: result.briefId });
@@ -112,6 +116,7 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
       } else {
         update(key, { stage: "blocked", symbol: result.symbol });
       }
+      if (result.saved) publish(key, voice);
       return receipt(JSON.stringify(result));
     },
   });
@@ -128,14 +133,20 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
       const pending = { stage: "assessing", symbol: brief.symbol } as const;
       update(key, pending);
       ctx.ui.notify("ATW 正在评估 " + brief.symbol + "，仅供研究。", "info");
-      const result = await runProcess("bun", [cli, "review", brief.symbol, "--brief", brief.id, ...(flag ? [flag] : [])], {
+      const result = await runProcess("bun", [cli, "review", "--pi", brief.symbol, "--brief", brief.id, ...(flag ? [flag] : [])], {
         cwd: root,
         timeoutMs: 3600000,
-        env: ctx.model ? { PI_MODEL: ctx.model.provider + "/" + ctx.model.id, REVIEW_MODEL: "" } : undefined,
+        env: {
+          COMMITTEE_VOICE: "off",
+          ...(ctx.model ? { PI_MODEL: ctx.model.provider + "/" + ctx.model.id, REVIEW_MODEL: "" } : {}),
+        },
       });
-      if (phases.get(key) === pending) update(key, { stage: result.ok ? "finished" : "failed", symbol: brief.symbol });
+      if (phases.get(key) !== pending) return;
+      update(key, { stage: result.ok ? "finished" : "failed", symbol: brief.symbol });
+      const report = result.stdout.trim() ? JSON.parse(result.stdout) : undefined;
+      if (result.ok) publish(key, report?.voice);
       ctx.ui.notify(
-        [result.stdout.trim(), result.ok ? "" : result.stderr.trim() || "评估未完成"].filter(Boolean).join("\n"),
+        [report?.text, result.ok ? "" : result.stderr.trim() || "评估未完成"].filter(Boolean).join("\n"),
         result.ok ? "info" : "error",
       );
     },

@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
+import { announceVoice } from "../extensions/lib/playback";
+import { reviewSpeech } from "../extensions/lib/speech";
+import type { VoiceItem } from "../extensions/lib/voice-item";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parseAtwReviewArgs, pinInput, type AssessmentWorker } from "../extensions/atw-review";
@@ -97,22 +99,10 @@ function announce(title: string, text: string) {
     spawnSync("osascript", ["-e", `display notification ${JSON.stringify(text.slice(0, 200))} with title ${JSON.stringify(title)}`], {
       stdio: "ignore",
     });
-  if (process.env.COMMITTEE_VOICE === "off") return;
-  const dir = mkdtempSync(join(tmpdir(), "review-voice-"));
-  try {
-    const file = join(dir, "review.txt"),
-      audio = join(dir, "review.mp3");
-    writeFileSync(file, title + "。" + text.slice(0, 240));
-    const tts = spawnSync(
-      "edge-tts",
-      ["--voice", process.env.COMMITTEE_VOICE_NAME || "zh-CN-XiaoxiaoNeural", "--file", file, "--write-media", audio],
-      { stdio: "ignore", timeout: 30000 },
-    );
-    if (tts.status === 0) spawnSync("afplay", [audio], { stdio: "ignore" });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 }
+
+type ReviewOutput = { log(text: string): void; voice(item: VoiceItem): Promise<void> };
+const terminal: ReviewOutput = { log: console.log, voice: announceVoice };
 
 const action = { approve: "批准", reject: "否决", defer: "暂缓" };
 function conclusion(r: BoardRun) {
@@ -120,16 +110,18 @@ function conclusion(r: BoardRun) {
   return [action[r.action as keyof typeof action], r.draftSide, r.quantity].join(" · ");
 }
 
-export async function deliver(root: string, path: string, runId: string, request: Submission, quiet: boolean) {
+export async function deliver(root: string, path: string, runId: string, request: Submission, quiet: boolean, output = terminal) {
   const { symbol, model, question } = request;
   const runs = readBoard(path)
     .cases.filter((c) => c.symbol === symbol)
     .flatMap((c) => c.runs);
   const run = runs.find((r) => r.id === runId);
   if (!run) throw Error("未找到刚保存的评估");
-  const previous = runs
-    .filter((r) => r.id !== runId && r.workflow !== "legacy@1" && r.decisionId)
-    .sort((a, b) => b.decidedAt!.localeCompare(a.decidedAt!))[0];
+  const previous = run.baseDecisionId
+    ? runs.find((r) => r.decisionId === run.baseDecisionId)
+    : runs
+        .filter((r) => r.id !== runId && r.workflow !== "legacy@1" && r.decisionId && r.decidedAt! <= (run.decidedAt ?? run.created))
+        .sort((a, b) => b.decidedAt!.localeCompare(a.decidedAt!))[0];
   const change = previous ? "上次 ATW 决议 " + conclusion(previous) + " → 本次 " + conclusion(run) : "本次 " + conclusion(run);
   const answer = [
     change,
@@ -144,7 +136,7 @@ export async function deliver(root: string, path: string, runId: string, request
   ]
     .filter(Boolean)
     .join("\n\n");
-  console.log(answer);
+  output.log(answer);
   const experts = run.steps.flatMap((s) => {
     const expert = Object.hasOwn(EXPERTS, s.key) && EXPERTS[s.key as keyof typeof EXPERTS];
     return expert
@@ -162,7 +154,7 @@ export async function deliver(root: string, path: string, runId: string, request
   const intraday = request.review?.intraday;
   if (process.env.COMMITTEE_REPORT !== "off") {
     try {
-      console.log(
+      output.log(
         await saveReport({
           question: symbol + " " + question,
           answer,
@@ -177,8 +169,11 @@ export async function deliver(root: string, path: string, runId: string, request
       console.warn("PDF 生成失败", (e as Error).message);
     }
   }
-  if (!quiet || !run.action || !previous || conclusion(previous) !== conclusion(run) || previous.reason !== run.reason)
+  const item = reviewSpeech(symbol, run, previous);
+  if (!quiet || !run.action || !previous || item.changed || previous.reason !== run.reason) {
     announce("ATW " + symbol, change + "。" + (run.missing || run.reason));
+    await output.voice(item);
+  }
 }
 
 function followRules(day: string): Submission["rules"] {
@@ -190,7 +185,7 @@ function followRules(day: string): Submission["rules"] {
   return rules;
 }
 
-export async function review(root: string, args: string[], worker?: AssessmentWorker) {
+export async function review(root: string, args: string[], worker?: AssessmentWorker, output = terminal) {
   const { values, inputs } = requests(root, args);
   const path = join(root, ".atw-review", "ledger.sqlite");
   let failed = false;
@@ -214,14 +209,14 @@ export async function review(root: string, args: string[], worker?: AssessmentWo
       const ledger = new Ledger(path);
       try {
         const { caseId, runId } = ledger.submit(request);
-        console.log(`${symbol} · ATW 议题 ${caseId} · 研究经理规划中 · 仅供研究\n恢复命令 just atw resume ${runId}`);
+        output.log(`${symbol} · ATW 议题 ${caseId} · 研究经理规划中 · 仅供研究\n恢复命令 just atw resume ${runId}`);
         const run = await ledger.resume(runId, createAssess(root, worker), (input) => currentSnapshot(input.snapshot, root));
         writeBoard(root);
         if (run.state !== "done" || !run.result) throw Error(run.error || run.state);
-        await deliver(root, path, runId, request, !!values["quiet-if-same"]);
+        await deliver(root, path, runId, request, !!values["quiet-if-same"], output);
         if (values.follow && run.result.kind === "decision")
-          console.log("盘后复评日期 " + request.rules.map((r) => r.date).join("、") + "。需要运行 ATW 盘后扫描。");
-        if (values.follow && run.result.kind === "no_proposal") console.log("未形成决议，未建立复评条件。");
+          output.log("盘后复评日期 " + request.rules.map((r) => r.date).join("、") + "。需要运行 ATW 盘后扫描。");
+        if (values.follow && run.result.kind === "no_proposal") output.log("未形成决议，未建立复评条件。");
         if (values["require-decision"] && run.result.kind !== "decision") throw Error("没有形成新决议，保留旧监控");
       } finally {
         ledger.db.close();

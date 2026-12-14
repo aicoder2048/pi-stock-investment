@@ -112,3 +112,63 @@ test("the /voice alias shares /atw:voice settings without adding tools", async (
   expect(notices).toHaveLength(2);
   expect(notices[1]).toContain("语音播报：关闭");
 });
+
+test("a heading or a disclaimer cannot become a spoken decision", () => {
+  expect(speechText("尚未形成投委会决议。")).toBe("");
+  expect(speechText("## 投委会决议\n尚未形成决议。")).toBe("");
+  expect(speechText("## 为什么没有投委会决议\n缺少资料。")).toBe("");
+  expect(anyAnswerText("## 投资经理研究判断\n\nXYZ 的现金流仍待核实。")).toBe("XYZ 的现金流仍待核实。");
+  expect(anyAnswerText("## 标题\n\n```json\nsecret\n```\n\n结论。")).toBe("结论。");
+});
+
+test("Pi speaks a saved brief once, respects mute during review and never replays across sessions", async () => {
+  const spoken: string[] = [], tips: string[] = [];
+  const events = new Map<string, Function>();
+  const ctx = {
+    hasUI: true, sessionManager: { getSessionId: () => "a" },
+    ui: { notify: (s: string) => tips.push(s), confirm: async () => false },
+  };
+  voiceExtension({
+    on: (key: string, fn: Function) => events.set(key, fn),
+    events: { on: (key: string, fn: Function) => events.set(key, fn) },
+    registerCommand: (key: string, cmd: RegisteredCommand) => events.set(key, cmd.handler),
+  } as unknown as ExtensionAPI, () => ({
+    stop() {},
+    async play(text, engine) { spoken.push(engine + "/" + text); },
+  }));
+  const emit = (key: string, input: unknown = {}) => events.get(key)!(input, ctx);
+  const command = (name: string) => emit("atw:voice", name);
+  const event = { sessionId: "a", item: { kind: "research", brief: "研究摘要", full: "研究全文" } };
+  const end = { messages: [{ role: "assistant", content: [{ type: "text", text: "## 投委会决议\n未经核验的判断" }] }] };
+  await emit("session_start");
+  await command("local");
+  await command("on");
+  await emit("agent_start");
+  await emit("agent_end", end);
+  expect(spoken).toEqual([]);
+  await command("brief");
+  await emit("agent_start");
+  await emit("atw:voice-item", event);
+  await emit("agent_end", end);
+  expect(spoken).toEqual(["local/研究摘要"]);
+  await command("full");
+  await command("replay");
+  expect(spoken.at(-1)).toBe("local/研究全文");
+  await command("off");
+  const decision = { sessionId: "a", item: { kind: "decision", brief: "暂缓", full: "正式暂缓" } };
+  await emit("atw:voice-item", decision);
+  await command("replay");
+  expect(spoken).toHaveLength(2);
+  await command("decision");
+  await command("edge");
+  await emit("atw:voice-item", decision);
+  expect(spoken.at(-1)).toBe("local/正式暂缓");
+  await emit("session_shutdown");
+  ctx.sessionManager.getSessionId = () => "b";
+  await emit("session_start");
+  await command("brief");
+  await emit("atw:voice-item", event);
+  await command("replay");
+  expect(spoken).toHaveLength(3);
+  expect(tips.at(-1)).toContain("暂无");
+});

@@ -60,14 +60,15 @@ console.log(JSON.stringify({type:"agent_end",messages:[{role:"assistant",stopRea
   );
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
-function command(...args: string[]) {
+const command = (...args: string[]) => runWithVoice("off", ...args);
+function runWithVoice(mode: string, ...args: string[]) {
   const result = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, "../../scripts", args.shift() + ".ts"), ...args], {
     cwd: root,
     env: {
-      PATH: process.env.PATH,
+      PATH: root + ":" + process.env.PATH,
       COMMITTEE_JUST: join(root, "worker"),
       PI_MODEL: "fixture/model",
-      COMMITTEE_VOICE: "off",
+      COMMITTEE_VOICE: mode,
       COMMITTEE_REPORT: "off",
       COMMITTEE_NOTIFY: "off",
     },
@@ -180,8 +181,12 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
   const tools = new Map<string, any>();
   const commands = new Map<string, any>();
   const messages: string[] = [];
+  const audio: import("../lib/voice-item").VoiceEvent[] = [];
   registerResearch(
     {
+      events: { emit(channel: string, data: import("../lib/voice-item").VoiceEvent) {
+        if (channel === "atw:voice-item") audio.push(data);
+      } },
       registerTool(t: any) {
         tools.set(t.name, t);
       },
@@ -215,6 +220,10 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
   };
   await expect(invoke("atw_brief", { ...brief, symbol: "SPY" })).rejects.toThrow("标的");
   const delivery = await invoke("atw_brief", brief);
+  expect(audio).toHaveLength(1);
+  expect(audio[0]).toMatchObject({sessionId: "session-1", item: {kind: "research"}});
+  expect(audio[0].item.full).toContain(point.text);
+  expect(delivery.voice).toBeUndefined();
   expect(delivery.reviewCommand).toBe("/atw:review XYZ");
   expect(board().cases).toHaveLength(0);
   const review = commands.get("atw:review").handler;
@@ -246,6 +255,9 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
     const pending = review("XYZ", ctx);
     expect(await roster()).toContain("正式评估中");
     await pending;
+    expect(audio.map(a => a.item.kind)).toEqual(["research", "research", "decision"]);
+    expect(audio[2].item.full).toContain("否决");
+    expect(messages.at(-1)).not.toContain('"kind":"decision"');
     expect(await roster(), messages.at(-2)).toContain("评估已结束");
     expect(await roster()).not.toContain("/atw:review XYZ");
     expect(board().cases[0]?.briefId, messages.join("\n")).toBe(delivery.briefId);
@@ -254,6 +266,7 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
     await invoke("atw_brief", brief);
     writeFileSync(join(root, "portfolio.json"), "{}");
     await review("XYZ", ctx);
+    expect(audio.map(a => a.item.kind)).toEqual(["research", "research", "decision", "research"]);
     expect(await roster()).toContain("评估未完成");
     expect(await roster()).not.toContain("/atw:review XYZ");
   } finally {
@@ -271,3 +284,27 @@ test("Pi gets a literal PM prompt when the research skill starts with a Markdown
   expect(board().cases[0].runs[0].missing).toContain("只核查收盘方向");
   expect(calls().at(-1)?.p).toContain("仅提供研究判断");
 });
+
+test.skipIf(process.platform !== "darwin")("changes speaks a new review verdict once and ignores repeats", () => {
+  writeFileSync(join(root, "say"), '#!/bin/sh\ncat "$4" >> spoken\necho >> spoken\n', { mode: 0o700 });
+  let briefId: string | undefined;
+  const assess = () => {
+    const result = briefId
+      ? runWithVoice("changes", "atw", "review", symbol, "--local-prices", "--brief", briefId, "--quiet-if-same")
+      : runWithVoice("changes", "atw", "auto", question, "--review");
+    expect(result.code, result.err + result.out).toBe(0);
+  };
+  assess();
+  briefId = board().cases[0].briefId!;
+  expect(briefId).toBeTruthy();
+  assess();
+  expect(existsSync(join(root, "spoken"))).toBe(false);
+  const worker = join(root, "worker");
+  writeFileSync(worker, readFileSync(worker, "utf8").replace("方案成立", "需要修改"));
+  assess();
+  assess();
+  const spoken = readFileSync(join(root, "spoken"), "utf8").trim().split("\n");
+  expect(spoken).toHaveLength(1);
+  expect(spoken[0]).toContain("需要修改");
+  expect(spoken[0]).not.toContain("进场价");
+}, 30000);

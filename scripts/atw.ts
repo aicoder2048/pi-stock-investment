@@ -1,3 +1,6 @@
+import { researchSpeech } from "../extensions/lib/speech";
+import { announceVoice } from "../extensions/lib/playback";
+import type { VoiceItem } from "../extensions/lib/voice-item";
 import { governance } from "../extensions/atw/disclosures";
 import { EXPERTS } from "../extensions/committee";
 import { catalog } from "../extensions/atw/skills";
@@ -108,6 +111,16 @@ export async function runAtw(args: string[], root: string): Promise<number> {
         return 0;
       }
       const { review } = await import("./atw-review");
+      if (id === "--pi") {
+        const lines: string[] = [];
+        let voice: VoiceItem | undefined;
+        const code = await review(root, args.slice(2), undefined, {
+          log: (line) => lines.push(line),
+          voice: async (item) => { voice = item; },
+        });
+        print({ text: lines.join("\n"), voice });
+        return code;
+      }
       return await review(root, args.slice(1));
     }
     if (command === "replay-journal" && args.length <= 2) {
@@ -136,7 +149,7 @@ export async function runAtw(args: string[], root: string): Promise<number> {
     if (command === "brief") {
       const { hostBrief, hostSchema } = await import("../extensions/atw/host");
       if (id === "--schema" && args.length === 2) return print(hostSchema);
-      if (args.length !== 2 && !(args.length === 3 && option === "--check")) throw Error(usage);
+      if (args.length !== 2 && !(args.length === 3 && (option === "--check" || option === "--pi"))) throw Error(usage);
       const brief = hostBrief(root, id === "-" ? JSON.parse(readFileSync(0, "utf8")) : json(id));
       const result = {
         symbol: brief.symbol,
@@ -151,7 +164,10 @@ export async function runAtw(args: string[], root: string): Promise<number> {
       if (option === "--check") return print({ ...result, saved: false });
       const { saveBrief } = await import("../extensions/atw/ask");
       const briefId = saveBrief(root, brief);
-      return print({ ...result, briefId, saved: true, file: writeBoard(root) });
+      const file = writeBoard(root);
+      const voice = researchSpeech(brief);
+      if (option !== "--pi") await announceVoice(voice);
+      return print({ ...result, briefId, saved: true, file, ...(option === "--pi" ? { voice } : {}) });
     }
     if (command === "skills" && args.length === 1) {
       for (const s of catalog()) console.log("atw:" + s.name + " · " + s.digest.slice(0, 10) + " · " + s.description);
@@ -186,6 +202,7 @@ export async function runAtw(args: string[], root: string): Promise<number> {
         "watch-view",
         "unified",
       ].map((s) => "./extensions/atw/" + s + ".test.ts");
+      suites.push("./extensions/voice.test.ts", "./extensions/lib/speech.test.ts", "./extensions/lib/playback.test.ts");
       const result = spawnSync(process.execPath, ["test", ...suites], { cwd: join(import.meta.dir, ".."), stdio: "inherit", env: process.platform === "darwin" ? {...process.env,TMPDIR:"/tmp"} : process.env });
       if (result.error) throw result.error;
       return result.status ?? 1;
@@ -260,6 +277,7 @@ export async function runAtw(args: string[], root: string): Promise<number> {
       const { briefId } = await import("../extensions/atw/handoff");
       const savedId = briefId(brief);
       console.log("研究委托已保存 · " + file + "\n简报编号 " + savedId);
+      if (brief.manager && !values["data-only"]) await announceVoice(researchSpeech(brief));
       if (values.review) {
         const code = await runAtw(["review", brief.symbol, "--brief", savedId, ...(values.follow ? ["--follow"] : [])], root);
         if (code) return code;

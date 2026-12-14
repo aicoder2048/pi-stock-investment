@@ -64,6 +64,9 @@ export interface BoardRun {
   planning?: Pick<import("./planner").ResearchPlan, "source" | "reason">;
   roster?: { expert: string; purpose: string }[];
   draftSide: Submission["direction"];
+  entry?: number | null;
+  stop?: number | null;
+  holdingDays?: number | null;
   decidedAt: string | null;
   backtest: ComponentResult | null;
   id: string;
@@ -156,6 +159,8 @@ function readCases(db: Database, now: number): BoardCase[] {
     >(
       `
     SELECT r.caseId, coalesce(r.error='Earnings superseded',0) AS superseded,r.runId AS id,d.created AS decidedAt, json_extract(d.body,'$.draft.side') AS draftSide,
+      json_extract(d.body,'$.draft.entry') AS entry, json_extract(d.body,'$.draft.stop') AS stop,
+      json_extract(d.body,'$.draft.holdingDays') AS holdingDays,
       (SELECT payload FROM steps WHERE runId=r.runId AND key='backtest' AND payload IS NOT NULL) AS receipt,
       CASE WHEN r.state='running' AND coalesce(r.leaseUntil,0)<=? THEN 'retry_due' ELSE r.state END AS state, r.workflow, r.created, r.parentRunId, r.baseDecisionId, d.decisionId,
       json_extract(c.input,'$.model') AS model, json_extract(r.snapshot,'$.day') AS day, json_extract(r.snapshot,'$.close') AS close,

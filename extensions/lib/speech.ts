@@ -2,8 +2,6 @@ import type { Brief } from "../atw/ask";
 import type { BoardRun } from "../atw/queries";
 import type { VoiceItem } from "./voice-item";
 
-type Review = BoardRun & { entry?: number | null; stop?: number | null; holdingDays?: number | null };
-
 export function cleanSpeech(text: string): string {
   return text
     .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, "")
@@ -77,12 +75,19 @@ export function researchSpeech(brief: Brief): VoiceItem {
         }
       }
     }
-    return paragraph(opening, lines, full ? 800 : 155);
+    const seen = new Set<string>();
+    const distinct = lines.filter(([, text]) => {
+      const key = cleanSpeech(text ?? "").replace(/[。！？.!?]+$/, "");
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return paragraph(opening, distinct, full ? 800 : 155);
   }
   return { kind: "research", brief: render(false), full: render(true) };
 }
 
-function decision(run?: Review) {
+function decision(run?: BoardRun) {
   if (!run?.decisionId || run.state !== "done") return;
   if (run.action === "approve" && positive(run.quantity)) return "批准";
   if (run.action === "defer") return "暂缓";
@@ -93,7 +98,7 @@ function positive(n?: number | null): n is number {
   return typeof n === "number" && Number.isFinite(n) && n > 0;
 }
 
-function plan(run: Review) {
+function plan(run: BoardRun) {
   const side = run.draftSide === "long" ? "做多" : run.draftSide === "short" ? "做空" : "";
   return [
     `${side}${run.quantity}股`,
@@ -116,11 +121,11 @@ const fields = {
   redteam: "反方意见",
 } as const;
 
-export function reviewSpeech(symbol: string, run: Review, previous?: Review): VoiceItem {
+export function reviewSpeech(symbol: string, run: BoardRun, previous?: BoardRun): VoiceItem {
   const action = decision(run);
   const prior = decision(previous);
   if (!action) {
-    const headline = `${symbol}研究简报，未形成新方案。${prior ? "上次决议不变。" : ""}`;
+    const headline = `${symbol}研究简报，本次未形成新决议。`;
     return {
       kind: "research",
       changed: false,
@@ -132,7 +137,8 @@ export function reviewSpeech(symbol: string, run: Review, previous?: Review): Vo
   let detail = "";
   let changed = false;
   if (previous && prior) {
-    const keys = Object.keys(fields) as (keyof typeof fields)[];
+    const keys: (keyof typeof fields)[] = ["action", "risk", "redteam"];
+    if (action === "批准" && prior === "批准") keys.push("draftSide", "quantity", "entry", "stop", "holdingDays");
     const changes = keys.filter((key) => run[key] != null && previous[key] != null && run[key] !== previous[key]);
     changed = changes.length > 0;
     if (prior !== action) comparison = `上次为${prior}。`;
