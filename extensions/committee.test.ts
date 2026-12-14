@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import committeeExtension, { applyEvent, defaultConcurrency, expertChains, withReports, cleanReport, convene, describeArgs, EXPERTS, formatReports, initialMembers, parseWorkerEvents, runProcess, WORKER_FLAGS, workerLineEvent, type CommitteeEvent } from "./committee";
+import committeeExtension, { applyEvent, defaultConcurrency, expertChains, withReports, cleanReport, convene, describeArgs, EXPERTS, formatReports, initialMembers, registerCommittee, parseWorkerEvents, runProcess, WORKER_FLAGS, workerLineEvent, type CommitteeEvent } from "./committee";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { boardSummary, briefTitle, renderBoard, renderCard, rosterText, workerColumns } from "./committee-board";
+import { boardSummary, briefTitle, renderBoard, renderCard, rosterText, workerColumns, type CommitteePhase } from "./committee-board";
 
 // A fake `just`: prints the recipe and the prompt (last argument).
 // Prompts containing SLOW sleep; FAIL exits 1; STDIN reads stdin (must not hang).
@@ -175,41 +175,16 @@ describe("runProcess", () => {
 
 describe("registration", () => {
   test("both Pi entry points show one ATW team and restrict dispatch to research", async () => {
-    const welcome: string[] = [];
     for (const load of [committeeExtension, (await import("./atw-pi")).default]) {
       const tools = new Map<string, any>();
       const commands = new Map<string, any>();
-      const events = new Map<string, any>();
-      const messages: string[] = [];
-      let widget!: { render(width: number): string[] };
       await load({
         registerTool: (t: any) => tools.set(t.name, t),
         registerCommand: (name: string, command: any) => commands.set(name, command),
-        on: (name: string, callback: any) => events.set(name, callback),
+        on() {},
       } as any);
-      const ctx = {
-        sessionManager: { getSessionId: () => "first" },
-        hasUI: true,
-        ui: {
-          setWidget: (_name: string, factory: any) => { widget = factory({}, plain); },
-          setFooter() {},
-          notify: (text: string) => messages.push(text),
-        },
-      };
-      await events.get("session_start")({}, ctx);
-      welcome.push(messages[0]);
-      await commands.get("experts").handler("", ctx);
-      for (const text of messages) {
-        for (const word of ["投资组合经理", "主席", "研究经理", "研究团队", "决策审查", "ATW", "trader-mode", "自主研究", "回测引擎", "方案"]) {
-          expect(text).toContain(word);
-        }
-        for (const expert of Object.values(EXPERTS)) expect(text).toContain(expert.name);
-        expect(text).not.toContain("已给出投委会决议");
-      }
-      const narrow = widget.render(40);
-      expect(narrow.length).toBeLessThanOrEqual(6);
-      for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(40);
-      expect(narrow.join("\n")).toContain("自主研究");
+      const ctx = { sessionManager: { getSessionId: () => "first" } };
+      for (const name of ["atw:experts", "atw:experts-grid", "experts", "experts-grid"]) expect(commands.has(name)).toBeTrue();
       expect([...tools.keys()]).toEqual(["convene_committee", "atw_context", "atw_brief"]);
       expect(commands.has("atw-review")).toBeTrue();
       const dispatch = tools.get("convene_committee");
@@ -219,7 +194,6 @@ describe("registration", () => {
         await expect(dispatch.execute("test", { tasks: [{ expert, request: "test" }] }, undefined, undefined, ctx)).rejects.toThrow("无权");
       }
     }
-    expect(welcome[0]).toBe(welcome[1]);
   });
 
   test("a returning expert waiting for this call never replays their previous result", async () => {
@@ -266,6 +240,146 @@ describe("registration", () => {
 
 const plain = { fg: (_c: any, t: string) => t, bold: (t: string) => t };
 
+async function startGrid(root = mkdtempSync(join(dir, "grid-"))) {
+  const events = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const messages: { text: string; level: string }[] = [];
+  const terminal = { rows: 24 };
+  let widget!: { render(width: number): string[] };
+  let dispatch: any;
+  let phase: CommitteePhase = { stage: "research" };
+  registerCommittee({
+    registerTool(t: any) { dispatch = t; },
+    registerCommand(name: string, command: any) { commands.set(name, command); },
+    on(name: string, callback: any) { events.set(name, callback); },
+  } as any, root, () => phase);
+  const ctx = {
+    hasUI: true,
+    model: { provider: "fixture", id: "test" },
+    sessionManager: { getSessionId: () => "grid" },
+    ui: {
+      setWidget(_name: string, factory: any) { widget = factory({ terminal }, plain); },
+      setFooter() {},
+      notify(text: string, level: string) { messages.push({ text, level }); },
+    },
+  };
+  const event = (name: string) => events.get(name)({ toolName: "convene_committee" }, ctx);
+  await event("session_start");
+  const render = (width = 80, rows = 24) => {
+    terminal.rows = rows;
+    const lines = widget.render(width);
+    for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+    if (rows === 24) expect(lines.length).toBeLessThanOrEqual(12);
+    return lines.join("\n");
+  };
+  return {
+    root, render, event, commands, welcome: messages[0].text,
+    setPhase(next: CommitteePhase) { phase = next; },
+    async run(args: string, name = "atw:experts-grid") {
+      await commands.get(name).handler(args, ctx);
+      return messages.at(-1)!;
+    },
+    async research() {
+      const updates: string[] = [];
+      await dispatch.execute("test", { tasks: [{ expert: "technical", request: "NVDA" }] },
+        undefined, () => updates.push(render(115, 42)), ctx);
+      return updates;
+    },
+  };
+}
+
+describe("Pi expert grid", () => {
+  test("defaults to two columns with all roles and adapts to resizing", async () => {
+    const grid = await startGrid();
+    expect(grid.render()).toMatch(/技术分析师.*基本面分析师/);
+    expect(grid.welcome).toContain("atw:trader-mode");
+    expect(grid.welcome).toContain("/atw:experts-grid");
+    for (const [width, rows] of [[40, 24], [80, 24], [115, 42], [160, 48]]) {
+      const text = grid.render(width, rows);
+      for (const name of ["自主研究", "投资组合经理", "PM", "研究经理", "RM", "质检", "待规则", "待方案",
+        ...Object.values(EXPERTS).map(e => e.name)]) expect(text).toContain(name);
+      if (rows > 24) {
+        expect(text).toContain("┌");
+        expect(text).toContain("\x1b[48;2;");
+      }
+    }
+    for (const cmd of ["atw:experts", "experts"]) {
+      const { text } = await grid.run("", cmd);
+      for (const word of ["主席", "研究团队", "决策审查", "ATW", "atw:trader-mode", "回测引擎", "方案",
+        ...Object.values(EXPERTS).map(e => e.name)]) expect(text).toContain(word);
+      expect(text).not.toContain("已给出投委会决议");
+    }
+    expect(readdirSync(grid.root)).toEqual([]);
+  });
+
+  test("keeps PM, research status and phase current after a meeting", async () => {
+    const grid = await startGrid();
+    try {
+      await grid.event("agent_start");
+      expect(grid.render()).toContain("思考中");
+      await grid.event("tool_execution_start");
+      expect(grid.render()).toContain("等专家报告");
+      const frames = await grid.research();
+      expect(frames[0]).toContain("分析中");
+      expect(frames[0]).toContain("新闻分析师");
+      expect(frames.join("")).toContain("fa_overview(NVDA)");
+      await grid.event("tool_execution_end");
+      await grid.event("agent_end");
+      grid.setPhase({ stage: "ready", symbol: "NVDA", id: "test" });
+      expect(grid.render()).toContain("/atw:review NVDA");
+      expect(grid.render()).toContain("已答复");
+      expect(grid.render()).toContain("已交报告");
+    } finally {
+      await grid.event("session_shutdown");
+    }
+  });
+
+  test("validates whole arguments, offers completions and remembers only explicit choices", async () => {
+    const grid = await startGrid();
+    const complete = grid.commands.get("atw:experts-grid").getArgumentCompletions;
+    const args = ["1", "2", "3", "4", "active", "off"];
+    expect(complete("").map((x: any) => x.value)).toEqual(args);
+    expect(complete("a")).toMatchObject([{ value: "active" }]);
+    expect((await grid.run("")).text).toMatch(/2 列.*active.*off/s);
+    for (const bad of ["0", "5", "3x", "2.5", "4 extra", "00", "OFF"]) expect((await grid.run(bad)).level).toBe("error");
+    expect(readdirSync(grid.root)).toEqual([]);
+    for (const value of args) {
+      await grid.run(value, "experts-grid");
+      expect(existsSync(join(grid.root, ".atw-ui.json"))).toBeTrue();
+      const fresh = await startGrid(grid.root);
+      expect((await fresh.run("")).text.split("\n")[0]).toContain(value.length === 1 ? value + " 列" : value);
+      if (value.length === 1) {
+        const first = fresh.render(160, 48).split("\n").find(l => l.includes("技术分析师"))!;
+        expect(first.match(/分析师|策略师/g)).toHaveLength(Number(value));
+        expect(fresh.render()).toContain("反方审查员");
+      } else {
+        expect(fresh.render()).toContain("自主研究");
+        expect(fresh.render()).not.toContain("技术分析师");
+        const [live] = await fresh.research();
+        expect(live.includes("技术分析师")).toBe(value === "active");
+        expect(live).not.toContain("新闻分析师");
+        expect(fresh.render()).not.toContain("技术分析师");
+      }
+    }
+    expect((await startGrid()).render()).toContain("技术分析师");
+  });
+
+  test("falls back without rewriting bad settings and warns on a failed save", async () => {
+    for (const broken of ["{", "null", '{"expertsGrid":5}', '{"expertsGrid":"3x"}']) {
+      const root = mkdtempSync(join(dir, "grid-"));
+      const file = join(root, ".atw-ui.json");
+      writeFileSync(file, broken);
+      expect((await startGrid(root)).render()).toMatch(/技术分析师.*基本面分析师/);
+      expect(readFileSync(file, "utf8")).toBe(broken);
+    }
+    const grid = await startGrid();
+    mkdirSync(join(grid.root, ".atw-ui.json"));
+    expect((await grid.run("off")).level).toBe("warning");
+    expect(grid.render()).not.toContain("技术分析师");
+    expect(readdirSync(grid.root)).toEqual([".atw-ui.json"]);
+  });
+});
+
 describe("dashboard", () => {
   test("lists the chair first, then every expert in roster order", () => {
     const m = initialMembers();
@@ -291,18 +405,17 @@ describe("dashboard", () => {
     for (const line of renderCard(chair, 0, 50, plain, 0, false)) expect(visibleWidth(line)).toBe(50);
   });
 
-  test("puts the chair on its own row and the experts side by side", () => {
-    const m = initialMembers();
-    const lines = renderBoard(m, 160, plain, { colors: false });
-    const experts = m.length - 1;
-    const rows = Math.ceil(experts / workerColumns(experts, 160));
-    expect(lines).toHaveLength(6 * (1 + rows)); // chair card + rows of expert cards, 6 lines each
-    expect(lines[1]).toContain("投资组合经理 · 主持");
-    const below = lines.slice(6).join("\n");
-    for (const x of m.slice(1)) expect(below).toContain(`${x.name} · 专家`);
+  test("keeps the PM and RM above aligned expert cells even with wide names", () => {
+    const lines = renderBoard(initialMembers(), 80, plain, { colors: false });
+    expect(lines[0]).toMatch(/PM 投资组合经理.*RM 研究经理/);
+    for (const [i, name] of ["基本面分析师", "宏观策略师", "风险经理", "反方审查员"].entries()) {
+      const [before, after] = lines[i + 1].split(name);
+      expect(after).toBeDefined();
+      expect(visibleWidth(before)).toBe(40);
+    }
   });
 
-  test("columns shrink to fit narrow terminals and honour /experts-grid", () => {
+  test("columns shrink to fit narrow terminals and honour /atw:experts-grid", () => {
     expect(workerColumns(3, 120)).toBe(3);
     expect(workerColumns(4, 160)).toBe(4);
     expect(workerColumns(4, 100)).toBe(2); // 2 + 2, not 3 + 1

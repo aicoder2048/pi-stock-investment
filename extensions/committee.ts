@@ -1,11 +1,12 @@
 import { researchExperts } from "./atw/schemas";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { isDeepStrictEqual } from "node:util";
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { defaultLayout, layouts, readLayout, saveLayout, type GridLayout } from "./committee-layout";
 import { boardSummary, briefTitle, isActive, renderBoard, seconds, phaseLabel, rosterText, type CommitteePhase, type MemberState } from "./committee-board";
 
 // ============================================================================
@@ -456,7 +457,7 @@ export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (ses
     return sessions.get(key)!;
   };
   let activeSession: string | undefined;
-  let gridCols: number | undefined;
+  let layout: GridLayout = defaultLayout;
   let tui: any; // set when the widget is first rendered
   let ticker: ReturnType<typeof setInterval> | undefined;
 
@@ -470,26 +471,25 @@ export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (ses
     }
   };
 
-  const showBoard = (ctx: any) => {
+  const showBoard = (ctx: ExtensionContext) => {
     const ui = ctx.ui;
     const key = ctx.sessionManager.getSessionId();
     const members = team(key);
     activeSession = key;
-    ui.setWidget("investment-committee", (t: any, theme: any) => {
+    ui.setWidget("investment-committee", (t, theme) => {
       tui = t;
       return {
         render(width: number) {
           const phase = phaseLabel(getPhase(key));
-          const live = members.filter((m) => m.role === "专家" && m.status === "running");
           return [
             truncateToWidth(theme.fg("accent", `ATW · ${phase}`), width),
-            ...renderBoard(live, width, theme, { cols: gridCols }),
+            ...renderBoard(members, width, theme, { layout, rows: t.terminal?.rows }),
           ];
         },
         invalidate() {},
       };
     });
-    ui.setFooter((_t: any, theme: any) => ({
+    ui.setFooter((_t, theme) => ({
       invalidate() {},
       render(width: number): string[] {
         const model = ctx.model?.id ?? "无模型";
@@ -505,9 +505,9 @@ export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (ses
 
   pi.on("session_start", async (_e, ctx) => {
     if (!ctx.hasUI) return;
+    layout = readLayout(root);
     showBoard(ctx);
-    const key = ctx.sessionManager.getSessionId();
-    ctx.ui.notify(rosterText(team(key), getPhase(key)), "info");
+    ctx.ui.notify("圆桌派 · ATW 投委会 · atw:trader-mode\n直接输入研究问题 · /atw:experts 查看分工 · /atw:experts-grid 调整看板", "info");
   });
   pi.on("session_shutdown", async () => {
     activeSession = undefined;
@@ -538,25 +538,40 @@ export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (ses
     refresh();
   });
 
-  pi.registerCommand("experts", {
+  type Command = Omit<RegisteredCommand, "name" | "sourceInfo">;
+  const experts: Command = {
     description: "查看 ATW 研究分工、实际出场次数与送审条件",
     handler: async (_args, ctx) => {
       const key = ctx.sessionManager.getSessionId();
       ctx.ui.notify(rosterText(team(key), getPhase(key)), "info");
     },
-  });
-  pi.registerCommand("experts-grid", {
-    description: "设置专家看板列数：/experts-grid <1-4>",
-    getArgumentCompletions: (prefix: string) => ["1", "2", "3", "4"].filter((n) => n.startsWith(prefix)).map((n) => ({ value: n, label: `${n} 列` })),
+  };
+  const usage = "/atw:experts-grid <1-4 | active | off> · 全员列数 | 仅工作中 | 隐藏";
+  const label = (value: GridLayout) => typeof value === "number" ? `${value} 列` : value;
+  const grid: Command = {
+    description: usage,
+    getArgumentCompletions: prefix => layouts
+      .filter(value => String(value).startsWith(prefix))
+      .map(value => ({ value: String(value), label: label(value) })),
     handler: async (args, ctx) => {
-      const n = parseInt(args?.trim() ?? "", 10);
-      if (n >= 1 && n <= 4) {
-        gridCols = n;
-        ctx.ui.notify(`专家看板改为 ${n} 列`, "info");
-        refresh();
-      } else ctx.ui.notify("用法：/experts-grid <1-4>", "error");
+      const arg = args.trim();
+      if (!arg) return ctx.ui.notify(`专家看板当前为 ${label(layout)}\n${usage}`, "info");
+      const choice = layouts.find(value => String(value) === arg);
+      if (!choice) return ctx.ui.notify(usage, "error");
+      layout = choice;
+      refresh();
+      try {
+        saveLayout(root, choice);
+      } catch {
+        return ctx.ui.notify(`专家看板改为 ${label(choice)}，无法保存 .atw-ui.json，仅本次生效`, "warning");
+      }
+      ctx.ui.notify(`专家看板改为 ${label(choice)}`, "info");
     },
-  });
+  };
+  pi.registerCommand("atw:experts", experts);
+  pi.registerCommand("atw:experts-grid", grid);
+  pi.registerCommand("experts", experts);
+  pi.registerCommand("experts-grid", grid);
 
   const roster = available.map((id) => `- ${id}：${EXPERTS[id].name} —— ${EXPERTS[id].covers}`).join("\n");
   pi.registerTool({

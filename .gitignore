@@ -17,6 +17,7 @@ committee-logs/
 # personal runtime state
 portfolio.json
 ticker.json
+/.atw-ui.json
 
 # misc
 .DS_Store

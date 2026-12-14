@@ -1,4 +1,5 @@
 import { researchExperts } from "./atw/schemas";
+import { defaultLayout, type GridLayout } from "./committee-layout";
 import type { ExpertId } from "./committee";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
@@ -91,24 +92,34 @@ function statusLine(m: MemberState, now: number): string {
   return `${st.icon} ${st.label}${time}${count}`;
 }
 
-/** One card, exactly `width` columns wide on every line. */
-export function renderCard(m: MemberState, index: number, width: number, theme: BoardTheme, now = Date.now(), colors = true): string[] {
-  const inner = Math.max(1, width - 2);
+const reviewConditions: Record<Exclude<ExpertId, typeof researchExperts[number]>, { wait: string; detail: string }> = {
+  backtest: { wait: "待规则", detail: "有可重复规则时由回测引擎验证" },
+  risk: { wait: "待方案", detail: "有方案后核查组合风险" },
+  redteam: { wait: "待方案", detail: "有方案后独立审查反证" },
+};
+
+const reviewRoles = new Map(Object.entries(reviewConditions));
+
+/** Compact cells and framed cards share the same status line. */
+export function renderCard(m: MemberState, index: number, width: number, theme: BoardTheme, now = Date.now(), colors = true, compact = false): string[] {
+  compact ||= width < 3;
+  const review = reviewRoles.get(m.id);
+  const status = review ? "◇ " + review.wait : statusLine(m, now);
+  const title = theme.bold(m.name) + "  " + theme.fg(review ? "muted" : STATUS[m.status].color, status);
   const { br, bg, reset } = hue(index, colors);
-  const frame = (s: string) => bg + br + s + reset;
-  const row = (styled: (s: string) => string, raw: string) => {
-    const text = truncateToWidth(` ${raw}`, inner, "…");
+  const inner = compact ? width : width - 2;
+  const row = (content: string) => {
+    const text = truncateToWidth(content, inner, "…");
     const pad = " ".repeat(Math.max(0, inner - visibleWidth(text)));
-    return frame("│") + bg + styled(text) + bg + pad + reset + frame("│");
+    return bg + text + bg + pad + reset;
   };
-  const st = STATUS[m.status];
-  const work = m.task || m.covers;
+  if (compact) return [row(br + title)];
+  const detail = review?.detail ?? ([m.task, m.activity].filter(Boolean).join(" · ") || m.covers);
+  const frame = (s: string) => bg + br + s + reset;
   return [
     frame("┌" + "─".repeat(inner) + "┐"),
-    row((s) => theme.fg("accent", theme.bold(s)), `${m.name} · ${m.role}`),
-    row((s) => theme.fg(st.color, s), statusLine(m, now)),
-    row((s) => theme.fg("muted", s), work),
-    row((s) => theme.fg("dim", s), m.activity || "—"),
+    frame("│") + row(" " + br + title) + frame("│"),
+    frame("│") + row(theme.fg("muted", " " + detail)) + frame("│"),
     frame("└" + "─".repeat(inner) + "┘"),
   ];
 }
@@ -122,21 +133,33 @@ export function workerColumns(count: number, width: number, preferred?: number):
   return Math.ceil(count / Math.ceil(count / cols));
 }
 
-/** The whole board: the chair across the top, experts below in a grid. */
-export function renderBoard(members: MemberState[], width: number, theme: BoardTheme, opts: { cols?: number; now?: number; colors?: boolean } = {}): string[] {
-  const now = opts.now ?? Date.now();
-  const colors = opts.colors ?? true;
-  const chair = members.filter((m) => m.role === "主持");
-  const experts = members.filter((m) => m.role === "专家");
+export function renderBoard(
+  members: MemberState[], width: number, theme: BoardTheme,
+  opts: { layout?: GridLayout; rows?: number; now?: number; colors?: boolean } = {},
+): string[] {
+  const { layout = defaultLayout, rows = 24, now = Date.now(), colors = true } = opts;
+  if (layout === "off") return [];
   const lines: string[] = [];
-  chair.forEach((m) => lines.push(...renderCard(m, members.indexOf(m), width, theme, now, colors)));
+  const chair = members.find(m => m.role === "主持");
+  if (chair && layout !== "active") {
+    const pm = theme.bold(`PM ${chair.name}`) + "  " + theme.fg(STATUS[chair.status].color, statusLine(chair, now));
+    const rm = theme.fg("muted", "RM 研究经理 · 组织研究与质检");
+    const both = pm + "    " + rm;
+    for (const line of visibleWidth(both) <= width ? [both] : [pm, rm]) lines.push(truncateToWidth(line, width));
+  }
+  const workers = members.filter(m => m.role === "专家");
+  const research = workers.filter(m => !reviewRoles.has(m.id));
+  const experts = layout === "active"
+    ? research.filter(m => m.status === "running")
+    : [...research, ...workers.filter(m => reviewRoles.has(m.id))];
   if (!experts.length) return lines;
-  const cols = workerColumns(experts.length, width, opts.cols);
-  const gap = 1;
-  const colWidth = Math.floor((width - gap * (cols - 1)) / cols);
+  const cols = workerColumns(experts.length, width, layout === "active" ? undefined : layout);
+  const colWidth = Math.floor((width + 1) / cols) - 1;
+  // Reserve at least half the screen for Pi's transcript, editor and footer.
+  const compact = colWidth < 30 || 1 + lines.length + 4 * Math.ceil(experts.length / cols) > rows / 2;
   for (let i = 0; i < experts.length; i += cols) {
-    const cards = experts.slice(i, i + cols).map((m) => renderCard(m, members.indexOf(m), colWidth, theme, now, colors));
-    for (let l = 0; l < cards[0].length; l++) lines.push(cards.map((c) => c[l]).join(" ".repeat(gap)));
+    const cards = experts.slice(i, i + cols).map(m => renderCard(m, members.indexOf(m), colWidth, theme, now, colors, compact));
+    for (let l = 0; l < cards[0].length; l++) lines.push(cards.map(c => c[l]).join(" "));
   }
   return lines;
 }
@@ -160,7 +183,7 @@ export type CommitteePhase =
 export function phaseLabel(phase: CommitteePhase): string {
   switch (phase.stage) {
     case "research": return "自主研究";
-    case "ready": return `${phase.symbol} 简报已保存 · /atw-review ${phase.symbol} 送审，可加 --follow 复评`;
+    case "ready": return `${phase.symbol} 简报已保存 · /atw:review ${phase.symbol} 送审，可加 --follow 复评`;
     case "blocked": return `${phase.symbol} 暂不能送审 · 请核查证据缺口与分歧`;
     case "assessing": return `${phase.symbol} 正式评估中`;
     case "finished": return `${phase.symbol} 评估已结束 · 结果见 ATW 看板`;
@@ -168,23 +191,17 @@ export function phaseLabel(phase: CommitteePhase): string {
   }
 }
 
-const reviewConditions: Record<Exclude<ExpertId, typeof researchExperts[number]>, string> = {
-  backtest: "有可重复规则时由回测引擎验证",
-  risk: "有方案后核查组合风险",
-  redteam: "有方案后独立审查反证",
-};
-
 export function rosterText(members: MemberState[], phase: CommitteePhase): string {
   const research = members.filter((m) => researchExperts.some((id) => id === m.id));
   return [
-    "圆桌派 · ATW 投委会 · trader-mode",
+    "圆桌派 · ATW 投委会 · atw:trader-mode",
     `当前阶段 · ${phaseLabel(phase)}`,
     `★ ${members[0].name} PM（主席）· 权衡证据与分歧`,
     "◆ 研究经理 RM · 组织研究与质检",
     "研究团队 · 本会话按需召集",
     ...research.map((m) => `  · ${m.name}  ${m.runs ? `${STATUS[m.status].label} · ${m.runs} 次` : "待命"}`),
     "决策审查 · 仅在送审后按条件执行",
-    ...Object.entries(reviewConditions).map(([id, condition]) => `  · ${members.find((m) => id === m.id)!.name}  ${condition}`),
-    "直接输入研究问题 · /experts 查看进度 · /experts-grid 1-4 调整列数",
+    ...Array.from(reviewRoles, ([id, condition]) => `  · ${members.find((m) => id === m.id)!.name}  ${condition.detail}`),
+    "直接输入研究问题 · /atw:experts 查看进度 · /atw:experts-grid 调整看板",
   ].join("\n");
 }
