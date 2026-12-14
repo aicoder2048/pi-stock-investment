@@ -13,7 +13,7 @@
  * - One writer at a time per symbol (lock file), files replaced atomically.
  *
  * Other tools call getDaily(): it reads the CSV, fetches what is missing first, then returns.
- * As a pi extension: /data [update|status], and a background update of the watchlist,
+ * As a pi extension: /atw:data [update|status], and a background update of the watchlist,
  * holdings and ticker-bar symbols when the session starts. `bun extensions/market-data.ts`
  * (just data) updates the same list from the terminal.
  */
@@ -21,6 +21,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { registerAtwCommand } from "./lib/atw-command";
 import { allSymbols, holdingSymbols, loadSettings } from "./ticker";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -433,7 +434,7 @@ export function trackedSymbols(root = ROOT): string[] {
 
 /**
  * What an update covers: nothing → tracked symbols; "all" → tracked + every CSV in data/;
- * otherwise the symbols given ("NVDA AAPL", "NVDA, AAPL"). Same for /data update and just data.
+ * otherwise the symbols given ("NVDA AAPL", "NVDA, AAPL"). Same for /atw:data update and just data.
  */
 export function updateTargets(args: string, root = ROOT): { symbols: string[]; scope: string; bad: string[] } {
   const words = args.split(/[\s,，;；、]+/).filter(Boolean);
@@ -517,7 +518,7 @@ export function formatUpdate(results: UpdateResult[]): string {
 }
 
 export function formatStatus(files: FileStatus[]): string {
-  if (!files.length) return "data/ 还是空的：运行 /data update 或 just data。";
+  if (!files.length) return "data/ 还是空的：运行 /atw:data update 或 just data。";
   return files.map((f) => `${f.tracked ? "●" : "○"} ${f.key.padEnd(10)} ${String(f.rows).padStart(5)} 行  ${f.first} → ${f.last}`).join("\n") + "\n● 自动更新（行情条 / 自选 / 持仓）  ○ 专家用过、不再自动更新（用到时照样会补齐）";
 }
 
@@ -531,18 +532,18 @@ export default function marketDataExtension(pi: ExtensionAPI) {
     // background: never delays the session; failures show once
     void updateAll(trackedSymbols()).then((r) => {
       const bad = r.filter((x) => !x.ok);
-      if (bad.length) ctx.ui.notify(`市场数据库：${bad.length} 个代码更新失败（/data status 查看）\n${formatUpdate(bad)}`, "warning");
+      if (bad.length) ctx.ui.notify(`市场数据库：${bad.length} 个代码更新失败（/atw:data status 查看）\n${formatUpdate(bad)}`, "warning");
     });
   });
 
-  pi.registerCommand("data", {
-    description: "市场数据库：/data status | update（跟踪中的代码）| update all（全部 CSV）| update NVDA AAPL（指定代码）",
+  registerAtwCommand(pi, "data", {
+    description: "市场数据库：/atw:data status | update（跟踪中的代码）| update all（全部 CSV）| update NVDA AAPL（指定代码）",
     getArgumentCompletions: (prefix: string) =>
       ["status", "update", "update all"].filter((x) => x.startsWith(prefix)).map((x) => ({ value: x, label: x })),
     handler: async (args, ctx) => {
       const [cmd = "status", ...rest] = (args ?? "").trim().split(/\s+/).filter(Boolean);
       if (cmd === "status") return ctx.ui.notify(formatStatus(dataStatus()), "info");
-      if (cmd !== "update") return ctx.ui.notify("用法：/data status | update | update all | update 代码…（如 NVDA AAPL）", "error");
+      if (cmd !== "update") return ctx.ui.notify("用法：/atw:data status | update | update all | update 代码…（如 NVDA AAPL）", "error");
       const t = updateTargets(rest.join(" "));
       if (!t.symbols.length) return ctx.ui.notify(`没有可更新的代码${t.bad.length ? `；无法识别：${t.bad.join(" ")}` : ""}`, "error");
       ctx.ui.notify(`正在更新${t.scope}：${t.symbols.length} 个…`, "info");

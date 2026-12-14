@@ -123,11 +123,11 @@ describe("rendering", () => {
 });
 
 describe("registration", () => {
-  test("one command, /ticker; no tools for the model", () => {
+  test("registers /atw:ticker and its alias without adding tools", () => {
     const commands: string[] = [];
     const tools: string[] = [];
     tickerExtension({ registerCommand: (n: string) => commands.push(n), registerTool: (t: any) => tools.push(t.name), on() {} } as any);
-    expect(commands).toEqual(["ticker"]);
+    expect(commands).toEqual(["atw:ticker", "ticker"]);
     expect(tools).toEqual([]);
   });
 });

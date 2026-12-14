@@ -7,9 +7,9 @@
  * per symbol, no API key. Change is versus the previous close. Yahoo quotes can be delayed.
  *
  * Symbols, in order: the market (SPY QQQ DIA IWM ^VIX), crypto (BTC-USD ETH-USD), your
- * watchlist (ticker.json, managed with /ticker add|remove), and holdings from portfolio.json.
+ * watchlist (ticker.json, managed with /atw:ticker add|remove), and holdings from portfolio.json.
  *
- * Commands: /ticker [on|off|status|add SYM…|remove SYM…]
+ * Commands: /atw:ticker [on|off|status|add SYM…|remove SYM…]
  * Refreshes every 60 s; scrolls only when the line is wider than the terminal.
  * Does nothing without an interactive UI (print / JSON mode, committee workers).
  */
@@ -18,6 +18,7 @@ import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { registerAtwCommand } from "./lib/atw-command";
 
 // ============================================================================
 // Symbols
@@ -278,8 +279,8 @@ export default function tickerExtension(pi: ExtensionAPI) {
   });
   pi.on("session_shutdown", async () => stop());
 
-  pi.registerCommand("ticker", {
-    description: "行情条：/ticker on | off | status | add 代码… | remove 代码…",
+  registerAtwCommand(pi, "ticker", {
+    description: "行情条：/atw:ticker on | off | status | add 代码… | remove 代码…",
     getArgumentCompletions: (prefix: string) =>
       ["on", "off", "status", "add ", "remove "].filter((x) => x.startsWith(prefix)).map((x) => ({ value: x, label: x.trim() })),
     handler: async (args, ctx) => {
@@ -296,7 +297,7 @@ export default function tickerExtension(pi: ExtensionAPI) {
         ctx.ui.notify(settings.enabled ? "行情条已开启" : "行情条已关闭", "info");
       } else if (cmd === "add" || cmd === "remove") {
         const { ok, bad } = parseSymbols(rest.join(" "));
-        if (!ok.length) return ctx.ui.notify(`用法：/ticker ${cmd} 代码…（如 NVDA,TSLA 或 BTCUSDT）${bad.length ? `；无法识别：${bad.join(" ")}` : ""}`, "error");
+        if (!ok.length) return ctx.ui.notify(`用法：/atw:ticker ${cmd} 代码…（如 NVDA,TSLA 或 BTCUSDT）${bad.length ? `；无法识别：${bad.join(" ")}` : ""}`, "error");
         let rejected: string[] = [];
         if (cmd === "add") {
           // Check new symbols first: Yahoo's "no such symbol" is final, so they are not saved.
@@ -330,7 +331,7 @@ export default function tickerExtension(pi: ExtensionAPI) {
             `自选存在 ticker.json，持仓来自 portfolio.json。`,
           "info",
         );
-      } else ctx.ui.notify("用法：/ticker on | off | status | add 代码… | remove 代码…", "error");
+      } else ctx.ui.notify("用法：/atw:ticker on | off | status | add 代码… | remove 代码…", "error");
     },
   });
 }

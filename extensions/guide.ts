@@ -1,9 +1,9 @@
 /**
  * guide.ts — pi extension: help for the person using the committee, without the model.
  *
- *   /guide    shows README.md (members, commands, examples)
- *   /doctor   runs scripts/doctor.sh (environment check) and shows the result
- *   typo guard: "/ticket add X" (no such command) is stopped with "did you mean /ticker?"
+ *   /atw:guide    shows README.md (members, commands, examples)
+ *   /atw:doctor   runs scripts/doctor.sh (environment check) and shows the result
+ *   typo guard: "/atw:ticket add X" (no such command) is stopped with "did you mean /atw:ticker?"
  *             instead of being sent to the portfolio manager as a question
  *
  * Both are shown in the chat as custom entries: they never enter the model's context and
@@ -16,6 +16,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { registerAtwCommand } from "./lib/atw-command";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ENTRY = "committee-guide";
@@ -24,7 +25,7 @@ const ENTRY = "committee-guide";
 export function doctorMarkdown(output: string, code: number | null): string {
   const lines = output.trim().split("\n").map((l) => l.trimEnd());
   const body = lines.map((l) => (/^(✅|⚠️|❌)/.test(l) ? `- ${l}` : l ? `\n**${l}**\n` : "")).join("\n");
-  return `## 环境检查\n\n${body}\n\n${code === 0 ? "" : "按 ❌ 后面的提示处理，处理完再运行 `/doctor`。"}`.trim();
+  return `## 环境检查\n\n${body}\n\n${code === 0 ? "" : "按 ❌ 后面的提示处理，处理完再运行 `/atw:doctor`。"}`.trim();
 }
 
 function distance(a: string, b: string): number {
@@ -46,10 +47,12 @@ export function unknownCommand(text: string, known: string[]): { name: string; s
   const name = m[1];
   if (known.includes(name) || name.startsWith("skill:")) return undefined;
   const best = known
-    .filter((k) => !k.includes(":"))
+    .filter((k) => !k.includes(":") || k.startsWith("atw:"))
     .map((k) => ({ k, d: distance(name.toLowerCase(), k.toLowerCase()) }))
     .sort((x, y) => x.d - y.d)[0];
-  return { name, suggestion: best && best.d <= 2 ? best.k : undefined };
+  if (!best || best.d > 2) return { name, suggestion: undefined };
+  const canonical = `atw:${best.k.replace(/^atw-/, "")}`;
+  return { name, suggestion: known.includes(canonical) ? canonical : best.k };
 }
 
 function runDoctor(): Promise<{ output: string; code: number | null }> {
@@ -70,7 +73,7 @@ export default function guideExtension(pi: ExtensionAPI) {
     if (!bad) return { action: "continue" };
     ctx.ui.notify(
       `没有 /${bad.name} 这个命令${bad.suggestion ? `，你是不是想输入 /${bad.suggestion}？` : "。"}\n` +
-        `这句话没有发给投委会。输入 /guide 查看所有命令。`,
+        `这句话没有发给投委会。输入 /atw:guide 查看所有命令。`,
       "warning",
     );
     return { action: "handled" };
@@ -78,7 +81,7 @@ export default function guideExtension(pi: ExtensionAPI) {
 
   pi.registerEntryRenderer(ENTRY, (entry: any) => new Markdown(String(entry.data?.markdown ?? ""), 1, 1, getMarkdownTheme()));
 
-  pi.registerCommand("guide", {
+  registerAtwCommand(pi, "guide", {
     description: "使用说明：成员、命令、换模型、例子（不经过模型）",
     handler: async (_args, ctx) => {
       try {
@@ -89,7 +92,7 @@ export default function guideExtension(pi: ExtensionAPI) {
     },
   });
 
-  pi.registerCommand("doctor", {
+  registerAtwCommand(pi, "doctor", {
     description: "检查环境：Ollama、模型、登录、数据源、语音（不经过模型）",
     handler: async (_args, ctx) => {
       ctx.ui.notify("正在检查环境…", "info");

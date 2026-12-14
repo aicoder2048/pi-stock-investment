@@ -1,8 +1,9 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dataKey, getDaily, updateTargets, isStale, lastClosedDate, merge, parseCsv, toCsv, trim, windowStart, withLock, type FetchFns, type Row } from "./market-data";
+import marketDataExtension, { dataKey, formatStatus, getDaily, updateTargets, isStale, lastClosedDate, merge, parseCsv, toCsv, trim, windowStart, withLock, type FetchFns, type Row } from "./market-data";
 
 const LIVE = !!process.env.TA_LIVE;
 const DAY = 86_400_000;
@@ -19,6 +20,16 @@ function days(from: string, n: number, base = 100, scale = 1): Row[] {
 function tmp() {
   return mkdtempSync(join(tmpdir(), "md-test-"));
 }
+
+test("registers /atw:data and its alias and points empty databases to /atw:data update", () => {
+  const commands: string[] = [];
+  marketDataExtension({
+    registerCommand(name, _command) { commands.push(name); },
+    on(_event, _handler) {},
+  } as ExtensionAPI);
+  expect(commands).toEqual(["atw:data", "data"]);
+  expect(formatStatus([])).toContain("/atw:data update");
+});
 
 describe("symbols", () => {
   test("crypto goes to Binance pairs, the rest to Yahoo", () => {

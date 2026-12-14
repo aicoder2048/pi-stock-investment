@@ -60,10 +60,10 @@ describe("content", () => {
   });
 });
 
-test("registers /report and no tools", () => {
+test("registers /atw:report and its alias without adding tools", () => {
   const cmds: string[] = [];
   reportExtension({ registerCommand: (n: string) => cmds.push(n), registerTool: () => cmds.push("TOOL"), on() {} } as any);
-  expect(cmds).toEqual(["report"]);
+  expect(cmds).toEqual(["atw:report", "report"]);
 });
 
 test("renders a real PDF with uv + reportlab", async () => {

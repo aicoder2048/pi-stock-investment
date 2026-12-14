@@ -7,8 +7,8 @@
  * (female voice zh-CN-XiaoxiaoNeural) and played with afplay (macOS).
  * Tables, markdown and long sections are left out.
  *
- * Modes (per session): /voice on = decisions only (default, includes "投委会决议（更新）" in
- * follow-ups), /voice all = every answer (decision, else the first paragraph), /voice off.
+ * Modes (per session): /atw:voice on = decisions only (default, includes "投委会决议（更新）" in
+ * follow-ups), /atw:voice all = every answer (decision, else the first paragraph), /atw:voice off.
  * COMMITTEE_VOICE=all|off sets the starting mode;
  * COMMITTEE_VOICE_NAME picks another edge-tts voice.
  *
@@ -20,6 +20,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { registerAtwCommand } from "./lib/atw-command";
 
 export const DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural";
 const MAX_CHARS = 350;
@@ -81,7 +82,7 @@ export function speechText(answer: string): string {
   return text;
 }
 
-/** For "/voice all": the decision if there is one, otherwise the first paragraph (about 100 characters). */
+/** For "/atw:voice all": the decision if there is one, otherwise the first paragraph (about 100 characters). */
 export function anyAnswerText(answer: string): string {
   const decision = speechText(answer);
   if (decision) return decision;
@@ -148,7 +149,7 @@ export default function voiceExtension(pi: ExtensionAPI) {
       if (mine !== generation || warned) return;
       warned = true; // one notice per session, never an error that breaks the session
       const msg = (e as NodeJS.ErrnoException).code === "ENOENT" ? "没找到 edge-tts 或 afplay（安装：uv tool install edge-tts）" : (e as Error).message;
-      ui?.notify(`语音播报失败：${msg}。/voice off 可关闭播报`, "warning");
+      ui?.notify(`语音播报失败：${msg}。/atw:voice off 可关闭播报`, "warning");
     }
   };
 
@@ -164,8 +165,8 @@ export default function voiceExtension(pi: ExtensionAPI) {
     if (text) void speak(text); // never block the session on playback
   });
 
-  pi.registerCommand("voice", {
-    description: "语音播报：/voice on（只播决议）| all（每个答复）| off | status",
+  registerAtwCommand(pi, "voice", {
+    description: "语音播报：/atw:voice on（只播决议）| all（每个答复）| off | status",
     getArgumentCompletions: (prefix: string) => ["on", "all", "off", "status"].filter((x) => x.startsWith(prefix)).map((x) => ({ value: x, label: x })),
     handler: async (args, ctx) => {
       const cmd = (args ?? "").trim() || "status";
@@ -174,7 +175,7 @@ export default function voiceExtension(pi: ExtensionAPI) {
       else if (cmd === "off") {
         mode = "off";
         stop();
-      } else if (cmd !== "status") return ctx.ui.notify("用法：/voice on | all | off | status", "error");
+      } else if (cmd !== "status") return ctx.ui.notify("用法：/atw:voice on | all | off | status", "error");
       ctx.ui.notify(
         `语音播报：${MODE_NAME[mode]}（只对本次会话有效；COMMITTEE_VOICE=all 或 off 可改启动时的默认）\n` +
           `声音：${voice}（Microsoft Edge TTS，文字会发送到微软的语音服务）\n` +

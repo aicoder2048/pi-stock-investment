@@ -11,7 +11,7 @@
  * Urgent reviews in market hours (saveReport with intraday enabled)
  * go to reports/intraday/<mmddyy>-盘中-<ticker>-<recommendation>-<hhmmss>.pdf, titled 投委会盘中决议.
  *
- * On by default; /report off|on|status (per session). COMMITTEE_REPORT=off starts it off.
+ * On by default; /atw:report off|on|status (per session). COMMITTEE_REPORT=off starts it off.
  * Works in interactive and -p mode. A failed render is reported, never thrown.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -20,6 +20,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { registerAtwCommand } from "./lib/atw-command";
 import { finalAnswer } from "./voice";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -162,19 +163,19 @@ export default function reportExtension(pi: ExtensionAPI) {
         rel = path.startsWith(ROOT + "/") ? path.slice(ROOT.length + 1) : path;
         say(`投委会报告已保存：${rel}`, "info");
       } catch (err) {
-        say(`投委会报告生成失败：${(err as Error).message}（/report off 可关闭）`, "warning");
+        say(`投委会报告生成失败：${(err as Error).message}（/atw:report off 可关闭）`, "warning");
       }
     }
   });
 
-  pi.registerCommand("report", {
-    description: "投委会决议自动存为 PDF：/report on | off | status",
+  registerAtwCommand(pi, "report", {
+    description: "投委会决议自动存为 PDF：/atw:report on | off | status",
     getArgumentCompletions: (prefix: string) => ["on", "off", "status"].filter((x) => x.startsWith(prefix)).map((x) => ({ value: x, label: x })),
     handler: async (args, ctx) => {
       const cmd = (args ?? "").trim() || "status";
       if (cmd === "on") enabled = true;
       else if (cmd === "off") enabled = false;
-      else if (cmd !== "status") return ctx.ui.notify("用法：/report on | off | status", "error");
+      else if (cmd !== "status") return ctx.ui.notify("用法：/atw:report on | off | status", "error");
       ctx.ui.notify(
         `PDF 报告：${enabled ? "开启" : "关闭"}（只对本次会话有效；COMMITTEE_REPORT=off 可默认关闭）\n` +
           `位置：reports/<月日年>-<代码-建议>-<时分秒>.pdf，例如 reports/120926-NVDA-现在不抄底-222642.pdf\n` +

@@ -1,3 +1,4 @@
+import type { ExtensionAPI, ExtensionCommandContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "bun:test";
 import voiceExtension, { anyAnswerText, finalAnswer, plain, speechText } from "./voice";
 
@@ -60,7 +61,7 @@ describe("speech text", () => {
   });
 });
 
-describe("follow-ups and /voice all", () => {
+describe("follow-ups and /atw:voice all", () => {
   test("an updated decision is announced as an update", () => {
     const t = speechText("## 投委会决议（更新）\n**建议：改为分批买入** —— 跌到 200 日均线附近\n信心：中\n\n## 执行计划\n- 仓位：100 股");
     expect(t.startsWith("投委会决议更新。")).toBe(true);
@@ -97,10 +98,17 @@ describe("final answer", () => {
   });
 });
 
-test("registers /voice and no tools", () => {
-  const cmds: string[] = [];
-  const tools: string[] = [];
-  voiceExtension({ registerCommand: (n: string) => cmds.push(n), registerTool: (t: any) => tools.push(t.name), on() {} } as any);
-  expect(cmds).toEqual(["voice"]);
-  expect(tools).toEqual([]);
+test("the /voice alias shares /atw:voice settings without adding tools", async () => {
+  const commands = new Map<string, RegisteredCommand["handler"]>();
+  voiceExtension({
+    registerCommand(name, command) { commands.set(name, command.handler); },
+    on(_event, _handler) {},
+  } as ExtensionAPI);
+  expect([...commands.keys()]).toEqual(["atw:voice", "voice"]);
+  const notices: string[] = [];
+  const ctx = { ui: { notify(message: string) { notices.push(message); } } } as ExtensionCommandContext;
+  await commands.get("atw:voice")!("off", ctx);
+  await commands.get("voice")!("status", ctx);
+  expect(notices).toHaveLength(2);
+  expect(notices[1]).toContain("语音播报：关闭");
 });
