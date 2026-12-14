@@ -50,7 +50,8 @@ export function scoreEntry(e: Entry, rows: Row[], spy: Row[] = []): Score {
   const start = firstUnseen(e.created, crypto);
   const stance = stanceOf(e.recommendation);
   const s: Score = { id: e.id, symbol: e.symbol, created: e.created, rec: e.recommendation, stance, report: e.report, at: {} };
-  const i = rows.findLastIndex((r) => r.date < start);
+  let i = rows.length - 1;
+  while (i >= 0 && rows[i].date >= start) i--;
   if (i < 0) return s;
   s.ref = { date: rows[i].date, c: rows[i].c };
   for (const h of HORIZONS) {

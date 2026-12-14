@@ -5,6 +5,7 @@ import { governance } from "../extensions/atw/disclosures";
 import { EXPERTS } from "../extensions/committee";
 import { catalog } from "../extensions/atw/skills";
 import { parseArgs } from "node:util";
+import { pathToFileURL } from "node:url";
 import { validateMarket } from "../extensions/atw/market-validation";
 import { attributionReport, readBoard } from "../extensions/atw/queries";
 import { testComponent } from "../extensions/atw/backtest";
@@ -296,7 +297,7 @@ export async function runAtw(args: string[], root: string): Promise<number> {
         const code = await runAtw(["review", brief.symbol, "--brief", savedId, ...(values.follow ? ["--follow"] : [])], root);
         if (code) return code;
       }
-      if (values.open && spawnSync("open", [file]).status !== 0) throw new Error("请在浏览器打开上述文件");
+      if (values.open && spawnSync("open", [pathToFileURL(file).href + "#brief-" + savedId]).status !== 0) throw new Error("请在浏览器打开上述文件");
       return 0;
     }
     if (command === "demo" && args.length === 1) return print(await (await import("./atw-p1-demo")).demo(root));

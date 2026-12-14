@@ -303,3 +303,34 @@ test("PM surfaces the driver, competing explanations, source-linked dissent and 
   expect(html.indexOf("2026-07-02")).toBeLessThan(html.indexOf("2026-07-03"));
   for (const id of [1, 2, 3]) expect(html.split('id="source-1-' + id + '"')).toHaveLength(2);
 });
+
+test("one local workspace links monitoring, research and assessment, with a redirect for old bookmarks", async () => {
+  const root = mkdtempSync(join(tmpdir(), "atw-workspace-"));
+  const now = Date.parse(example.snapshot.asOf);
+  try {
+    const ledger = new Ledger(join(root, ".atw-review", "ledger.sqlite"), () => now);
+    try {
+      const input = submission(example, root, now);
+      const { runId } = ledger.submit(input);
+      await ledger.resume(runId, async () => ({kind: "no_proposal", missing: "# XYZ 研究\n\n**研究判断**\n\n缺资料。<script>evil()</script>"}), s => s.snapshot);
+      const file = writeBoard(root);
+      const html = readFileSync(file, "utf8");
+      expect(file).toBe(join(root, "reports/atw.html"));
+      expect(html.match(/<!doctype html>/gi)).toHaveLength(1);
+      for (const id of ["today", "research", "monitor", "committee", "review", "symbol-XYZ", "run-" + runId]) expect(html).toContain('id="' + id + '"');
+      expect(html).toContain('href="#run-' + runId + '"');
+      expect(html).toContain("24 小时表盘");
+      expect(html).toContain("<strong>研究判断</strong>");
+      expect(html).not.toContain("**研究判断**");
+      expect(html).not.toContain("<script>evil()");
+      expect(html).not.toContain("file://");
+      const redirect = readFileSync(join(root, "reports/dashboard.html"), "utf8");
+      expect(redirect).toContain("url=atw.html");
+      expect(redirect).not.toContain("XYZ");
+    } finally {
+      ledger.db.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

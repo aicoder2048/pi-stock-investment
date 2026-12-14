@@ -1,6 +1,8 @@
 import { describe, type Condition, type Entry } from "../extensions/journal";
 import type { Row } from "../extensions/market-data";
 
+export const INTRADAY_TAG = "【盘中紧急复查】";
+
 /** US Eastern date and minutes of an ISO time. */
 export function eastern(iso: string): { date: string; minutes: number } {
   const p = Object.fromEntries(

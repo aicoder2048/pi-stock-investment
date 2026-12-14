@@ -22,7 +22,8 @@ import { saveReport } from "../extensions/report";
 import { DEFAULT_LIMITS, resolvePortfolio } from "../extensions/rm";
 import { writeBoard } from "./atw-dashboard";
 
-export const INTRADAY_TAG = "【盘中紧急复查】";
+import { INTRADAY_TAG } from "./watch";
+export { INTRADAY_TAG };
 
 export function requests(root: string, args: string[], env = process.env) {
   const { positionals, values } = parseArgs({

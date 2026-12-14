@@ -4,8 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { marketDays } from "../extensions/market-hours";
-import { corridor, episodes, etTime, summary, type Status } from "./dashboard";
-import { THEME_CSS, THEME_HEAD, THEME_JS, THEME_SWITCH } from "./themes";
+import { corridor, episodes, etTime, summary, type Status } from "./dashboard-state";
 import { ROOT } from "../extensions/market-data";
 
 type Open = Status["open"][number];
@@ -13,14 +12,14 @@ type CalEvent = NonNullable<Status["calendar"]>[number];
 
 /** 圆桌派 logo (assets/logo/roundtable-pi.svg), coloured by the page's theme. */
 export const LOGO = `<svg class="dk-logo" viewBox="0 0 64 64" aria-hidden="true"><defs><mask id="dk-logo-m"><rect width="64" height="64" fill="#fff"/><g transform="translate(32 35.2) scale(0.7) translate(-32 -33)" fill="none" stroke="#000" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 20 H50"/><path d="M24 20 V46"/><path d="M40 20 V40 Q40 46 46 46"/></g><circle cx="32" cy="12.5" r="6.2" fill="#000"/></mask></defs><circle cx="32" cy="32" r="28" fill="var(--accent)" mask="url(#dk-logo-m)"/><circle cx="32" cy="12.5" r="4" fill="var(--warn)"/></svg>`;
-const FAVICON = "data:image/svg+xml," + encodeURIComponent(readFileSync(join(ROOT, "assets/logo/roundtable-pi.svg"), "utf8").trim());
+export const FAVICON = "data:image/svg+xml," + encodeURIComponent(readFileSync(join(ROOT, "assets/logo/roundtable-pi.svg"), "utf8").trim());
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const WINDOW = 24 * HOUR;
 const WEEK = "日一二三四五六";
 const esc = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-const fileUrl = (p?: string) => (p ? `file://${encodeURI(join(ROOT, p))}` : "");
+const fileUrl = (p?: string) => (p ? `../${encodeURI(p)}` : "");
 const pad = (n: number) => String(n).padStart(2, "0");
 const hm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const md = (d: Date) => `${d.getMonth() + 1}/${d.getDate()}`;
@@ -280,8 +279,8 @@ export function renderHtml(s: Status): string {
   const runsJson = esc(JSON.stringify(runs.map((r) => ({ t: r.at.toISOString(), w: `${RUN_VERB[r.label] ?? r.label}` }))));
 
   // ---- stocks
-  const recentBy = new Map<string, { id: number; rec: string; report?: string }>();
-  for (const r of s.recent) if (r.result && r.result.status === "open" && r.change?.changed) recentBy.set(r.result.symbol, { id: r.result.id, rec: r.result.recommendation, report: r.result.report });
+  const recentBy = new Map<string, { id: number; report?: string }>();
+  for (const r of s.recent) if (r.result && r.result.status === "open" && r.change?.changed) recentBy.set(r.result.symbol, { id: r.result.id, report: r.result.report });
   const rows = s.open.map((e: Open) => {
     const c = corridor(e);
     const sm = summary(e);
@@ -320,7 +319,7 @@ export function renderHtml(s: Status): string {
         : sm2(r.sm);
       const onDial = next && next.timed && next.at.getTime() < endOfWin;
       return `<div class="dk-stock${near ? " is-near" : ""}">
-        <div class="dk-sh"><b class="dk-sym">${esc(e.symbol)}</b>${pxHtml}${
+        <div class="dk-sh"><a class="dk-sym" href="#symbol-${esc(encodeURIComponent(e.symbol))}">${esc(e.symbol)}</a>${pxHtml}${
           fresh ? `<a class="dk-new" target="_blank" rel="noopener" href="${esc(fileUrl(fresh.report))}">新决议 #${fresh.id} ↗</a>` : ""
         }<span class="dk-gap${near ? " hot" : ""}">${crossed ? "已越线" : r.near !== undefined ? `差 ${Math.abs(r.near).toFixed(1)}%` : "无价格线"}</span></div>
         <div class="dk-bar"><i class="dk-mid"></i>${fill}${mark(lo, "lo")}${mark(hi, "hi")}<i class="dk-cur"></i></div>
@@ -369,7 +368,7 @@ export function renderHtml(s: Status): string {
   const fresh = s.recent.filter((r) => r.result && r.result.status === "open" && r.change?.changed);
   const noJobs = !s.jobs.some((j) => j.installed);
   const level = s.level === "error" || noJobs ? "bad" : !s.open.length && !fresh.length ? "idle" : s.level === "attention" ? "warn" : "ok";
-  const pill = level === "bad" ? (s.level === "error" ? "有故障" : "没有定时任务") : level === "idle" ? "待命" : level === "warn" ? `建议变了 ${fresh.length ? fresh.map((r) => `${r.result!.symbol} ${r.change!.text.replace(/^建议变了：/, "").replace(/；.*/, "")}`).join("、") : ""}`.trim() : "一切正常";
+  const pill = level === "bad" ? (s.level === "error" ? "有故障" : "没有定时任务") : level === "idle" ? "待命" : level === "warn" && !fresh.length ? "近期有复评" : level === "warn" ? `建议变了 ${fresh.length ? fresh.map((r) => `${r.result!.symbol} ${r.change!.text.replace(/^建议变了：/, "").replace(/；.*/, "")}`).join("、") : ""}`.trim() : "一切正常";
   /** Where a "离触发线 x%" comes from: the close (data/<SYM>.csv) and the line (decision #id's review conditions). */
   const cite = (r: (typeof rows)[number]): string => {
     const lv = r.e.live;
@@ -421,7 +420,7 @@ export function renderHtml(s: Status): string {
         const gap = `离触发线 ${Math.abs(r.near!).toFixed(1)}%`;
         return { text: `${dayWord(macro.at, now)} ${hm(macro.at)} 的 ${macro.label}，可能让 ${r.e.symbol} ${line}，${gap}。`, hot: gap, cite: cite(r) };
       });
-    if (review) return [{ text: `${dayWord(review.at, now)} ${hm(review.at)} ${review.symbol} 到复查日，进度见 ATW 看板。`, hot: `${review.symbol} 到复查日` }];
+    if (review) return [{ text: `${dayWord(review.at, now)} ${hm(review.at)} ${review.symbol} 到复查日，可在投委会查看进度。`, hot: `${review.symbol} 到复查日` }];
     if (top) return [{ text: `最近的触发线是 ${top.e.symbol}，还差 ${Math.abs(top.near!).toFixed(1)}%，暂时不用管。`, cite: cite(top) }];
     return [{ text: "在盯的决议只剩日期条件，到日子会自动复查。" }];
   })();
@@ -452,22 +451,169 @@ export function renderHtml(s: Status): string {
     return at >= 0 ? `${esc(c.text.slice(0, at))}<em>${esc(c.hot!)}</em>${esc(c.text.slice(at + c.hot!.length))}` : esc(c.text);
   };
   const slides = claims
-    .map((c, i) => `<div class="dk-slide${i ? "" : " on"}"><h1 class="dk-concl" title="${esc(c.text)}">${claimHtml(c)}</h1>${c.cite ? `<div class="dk-cite">${c.cite}</div>` : ""}</div>`)
+    .map((c, i) => `<div class="dk-slide${i ? "" : " on"}"><h2 class="dk-concl" title="${esc(c.text)}">${claimHtml(c)}</h2>${c.cite ? `<div class="dk-cite">${c.cite}</div>` : ""}</div>`)
     .join("");
   const pager = claims.length > 1 ? `<div class="dk-pager" role="tablist">${claims.map((_, i) => `<button class="${i ? "" : "on"}" aria-label="第 ${i + 1} 条"></button>`).join("")}<span>${claims.length} 只临近触发线，轮流显示</span></div>` : "";
-  return `<!DOCTYPE html>
-<html lang="zh-CN"><head>${THEME_HEAD}<meta charset="utf-8"><meta http-equiv="refresh" content="300">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>圆桌派 · 事件表盘</title><link rel="icon" href="${FAVICON}">
-<style>
-${THEME_CSS}
+  return `
+<div class="dk-top">
+  <div class="dk-meta"><span class="dk-pill ${level}"><i></i>${esc(pill)}</span><span class="dk-clocks"><span>本地 <b data-tz="">--:--:--</b></span><span>美东 <b data-tz="America/New_York">--:--:--</b></span><span class="dk-mkt" data-days="${esc(JSON.stringify(Object.fromEntries([...marketDays(now.getFullYear()), ...marketDays(now.getFullYear() + 1)].map((d) => [d.date, d]))))}"></span></span><span class="dk-stamp">数据 ${esc(dayWord(now, now))} ${nowHm} · 只给建议，从不下单</span></div>
+  <div class="dk-slides">${slides}</div>${pager}
+</div>
+<div class="dk-ticker" aria-label="行情滚动条"><div class="dk-track"><div>${tickHtml}</div><div aria-hidden="true">${tickHtml}</div></div></div>
+<div class="dk-main">
+  <section class="dk-col">
+    <div class="dk-h">在盯 · ${s.open.length} 条决议<span>离触发线多远</span></div>
+    <div class="dk-stocks">${stockRows || `<div class="dk-stock"><div class="dk-next">台账里没有在盯的决议</div></div>`}</div>
+    ${rows.length ? `<div class="dk-scale">中点 = 现价 · 两端 = ±${SCALE}%（平方根刻度）</div>` : ""}
+  </section>
+  <section class="dk-col dk-center">
+    <div class="dk-h">24 小时表盘<span>外圈是接下来的事，内圈是过去 24 小时 · 点圆点看详情和结果</span></div>
+    <div class="dk-dialwrap">
+      ${dialSvg}
+      <div class="dk-pop" hidden></div>
+      <script type="application/json" id="dk-pops">${JSON.stringify(pops).replace(/</g, "\\u003c")}</script>
+      <div class="dk-cin" data-runs="${runsJson}">
+        <div class="dk-ck">距下一次自动运行</div>
+        <div class="dk-cd${nextRun && nextRun.at.getTime() - nowMs >= DAY ? " long" : ""}" data-count>${nextRun ? "--:--:--" : "—"}</div>
+        <div class="dk-cw" data-what>${esc(centerWhat)}</div>
+        ${fresh24 ? `<a class="dk-cres" target="_blank" rel="noopener" href="${esc(fileUrl(fresh24.href))}"><span>刚公布 · ${esc(shortMacro(fresh24.name))}</span>${esc(fresh24.headline || "FRED 还没有更新数值")} ↗</a>` : ""}
+      </div>
+    </div>
+  </section>
+  <section class="dk-col">
+    <div class="dk-h">更远 · 24 小时以后<span>它会做的事和市场日程</span></div>
+    <div class="dk-fars">${farRows || `<div class="dk-far"><div class="dk-ft"><div class="dk-fn dk-mute">没有排期</div></div></div>`}</div>
+    <div class="dk-evh"><div class="dk-h">值守证据<span>最近 2 次运行</span></div>${evid}${s.scorecard ? `<a class="dk-score" target="_blank" rel="noopener" href="${esc(fileUrl("reports/scorecard.html"))}"><b>决议成绩单 ↗</b>${esc(s.scorecard)}</a>` : ""}</div>
+  </section>
+</div>
+<script>
+const PAGE_LOAD = Date.now();
+{
+  // Local and New York clocks, plus the US market session (regular 9:30–16:00 ET, Mon–Fri; exchange holidays not counted).
+  const nowAt = () => new Date(Date.now() + (document.documentElement.dataset.now ? Date.parse(document.documentElement.dataset.now) - PAGE_LOAD : 0));
+  const fmt = (tz) => new Intl.DateTimeFormat("en-GB", { timeZone: tz || undefined, hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const clocks = [...document.querySelectorAll(".dk-clocks b")].map((el) => [el, fmt(el.dataset.tz)]);
+  const ny = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", weekday: "short", hour: "numeric", minute: "numeric", hour12: false });
+  const mkt = document.querySelector(".dk-mkt");
+  const days = JSON.parse(mkt.dataset.days || "{}"); // NYSE holidays and 13:00 early closes, by ET date
+  const tickClock = () => {
+    const t = nowAt();
+    for (const [el, f] of clocks) el.textContent = f.format(t);
+    const p = Object.fromEntries(ny.formatToParts(t).map((x) => [x.type, x.value]));
+    const m = (Number(p.hour) % 24) * 60 + Number(p.minute), wk = !["Sat", "Sun"].includes(p.weekday);
+    const day = days[p.year + "-" + p.month + "-" + p.day];
+    const close = day?.close ? 780 : 960, post = day?.close ? 1020 : 1200; // early close: 13:00, after-hours to 17:00
+    const [txt, open] = !wk ? ["周末休市", false] : day && !day.close ? ["休市 · " + day.name, false]
+      : m >= 570 && m < close ? [day ? "美股盘中 · 13:00 提前收盘" : "美股盘中", true] : m >= 240 && m < 570 ? [day ? "盘前 · 今天 13:00 收盘" : "盘前", false] : m >= close && m < post ? ["盘后", false] : ["休市", false];
+    mkt.textContent = txt; mkt.classList.toggle("open", open);
+  };
+  tickClock(); setInterval(tickClock, 1000);
+}
+{
+  const slides = [...document.querySelectorAll(".dk-slide")], dots = [...document.querySelectorAll(".dk-pager button")];
+  if (slides.length > 1) {
+    let i = 0, hold = false;
+    const show = (n) => { i = (n + slides.length) % slides.length; slides.forEach((el, k) => el.classList.toggle("on", k === i)); dots.forEach((el, k) => el.classList.toggle("on", k === i)); };
+    dots.forEach((d, k) => d.addEventListener("click", () => show(k)));
+    const top = document.querySelector(".dk-top");
+    top.addEventListener("mouseenter", () => (hold = true));
+    top.addEventListener("mouseleave", () => (hold = false));
+    setInterval(() => { if (!hold && !matchMedia("(prefers-reduced-motion: reduce)").matches) show(i + 1); }, 8000);
+  }
+}
+{
+  const root = document.documentElement;
+  const off = root.dataset.now ? Date.parse(root.dataset.now) - Date.now() : 0;
+  const pad = (n) => String(n).padStart(2, "0");
+  const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+    return (d ? d + " 天 " : "") + pad(h) + ":" + pad(m) + ":" + pad(s % 60); };
+  const CX = ${CX}, CY = ${CY}, WIN = ${WINDOW};
+  const cin = document.querySelector(".dk-cin");
+  const runs = JSON.parse(cin.dataset.runs || "[]");
+  const hand = document.querySelector(".dk-hand");
+  const prog = document.querySelector(".dk-prog");
+  const marks = document.querySelectorAll("[data-t]");
+  const tick = () => {
+    const now = new Date(Date.now() + off), t = now.getTime();
+    const deg = (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) / 86400 * 360;
+    if (hand) hand.setAttribute("transform", "rotate(" + deg.toFixed(2) + " " + CX + " " + CY + ")");
+    const next = runs.find((r) => Date.parse(r.t) > t);
+    const cd = cin.querySelector("[data-count]");
+    if (next) {
+      const left = Date.parse(next.t) - t;
+      cd.textContent = fmt(left); cd.classList.toggle("long", left >= 86400000);
+      if (prog) { const c = +prog.dataset.c; prog.setAttribute("stroke-dasharray", (c * Math.min(1, left / WIN)).toFixed(1) + " " + c.toFixed(1)); prog.setAttribute("transform", "rotate(" + (deg - 90).toFixed(2) + " " + CX + " " + CY + ")"); }
+    } else if (runs.length) { cd.textContent = "请刷新快照"; if (prog) prog.setAttribute("stroke-dasharray", "0 9999"); }
+    for (const m of marks) m.classList.toggle("dk-done", Date.parse(m.dataset.t) <= t);
+    const ck = document.querySelector("[data-clock]");
+    if (ck) ck.textContent = pad(now.getHours()) + ":" + pad(now.getMinutes()) + ":" + pad(now.getSeconds());
+  };
+  tick(); setInterval(tick, 1000);
+}
+{
+  // Dial popovers: hover previews, click pins (a dot with one link opens it), Esc or a click elsewhere closes.
+  const wrap = document.querySelector(".dk-dialwrap");
+  const pop = wrap && wrap.querySelector(".dk-pop");
+  const data = JSON.parse((document.getElementById("dk-pops") || {}).textContent || "[]");
+  let pinned = null;
+  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const base = "";
+  const show = (el) => {
+    const items = data[+el.dataset.pop] || [];
+    pop.innerHTML = items.map((i) => {
+      const body = '<div class="dk-pw">' + esc(i.when) + '</div><div class="dk-pt">' + esc(i.title) + '</div>' + (i.sub ? '<div class="dk-ps">' + esc(i.sub) + '</div>' : '') + (i.href ? '<span class="dk-pgo">打开 ↗</span>' : '');
+      return i.href ? '<a class="dk-pi ' + i.tone + '" target="_blank" rel="noopener" href="' + esc(base + i.href) + '">' + body + '</a>' : '<div class="dk-pi ' + i.tone + '">' + body + '</div>';
+    }).join("");
+    pop.hidden = false;
+    const w = wrap.getBoundingClientRect(), r = el.getBoundingClientRect();
+    const outward = r.left + r.width / 2 > w.left + w.width / 2; // open away from the center, so the countdown stays visible
+    let x = outward ? r.right - w.left + 6 : r.left - w.left - pop.offsetWidth - 6;
+    let y = r.top - w.top + r.height / 2 - pop.offsetHeight / 2;
+    x = Math.max(4, Math.min(x, w.width - pop.offsetWidth - 4));
+    y = Math.max(4, Math.min(y, w.height - pop.offsetHeight - 4));
+    pop.style.left = x + "px"; pop.style.top = y + "px";
+  };
+  // leaving a dot starts a short grace period, so the pointer can cross the gap into the popover
+  let timer = 0, owner = null;
+  const cancel = () => { clearTimeout(timer); timer = 0; };
+  const hide = () => { cancel(); timer = setTimeout(() => { if (!pinned) { pop.hidden = true; owner = null; } }, 350); };
+  const unpin = () => { cancel(); if (pinned) pinned.classList.remove("on"); pinned = null; owner = null; pop.hidden = true; };
+  if (pop) {
+    for (const el of wrap.querySelectorAll("[data-pop]")) {
+      el.addEventListener("mouseenter", () => { cancel(); if (!pinned && owner !== el) { owner = el; show(el); } });
+      el.addEventListener("mouseleave", hide);
+      el.addEventListener("focus", () => { cancel(); if (!pinned) { owner = el; show(el); } });
+      el.addEventListener("blur", hide);
+      const open = (ev) => {
+        ev.stopPropagation();
+        const items = data[+el.dataset.pop] || [];
+        const links = items.filter((i) => i.href);
+        if (items.length === 1 && links.length === 1) { window.open(base + links[0].href, "_blank", "noopener"); return; }
+        if (pinned === el) return unpin();
+        if (pinned) pinned.classList.remove("on");
+        pinned = el; owner = el; el.classList.add("on"); show(el);
+      };
+      el.addEventListener("click", open);
+      el.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(ev); } });
+    }
+    pop.addEventListener("mouseenter", cancel);
+    pop.addEventListener("mouseleave", hide);
+    pop.addEventListener("click", (ev) => ev.stopPropagation());
+    document.addEventListener("click", unpin);
+    document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") unpin(); });
+  }
+}
+</script>
+
+`;
+}
+
+export const monitorStyle = `
 .dk-concl,.dk-cd{font-family:var(--serif)}
-*{box-sizing:border-box;min-width:0}
-html,body{margin:0;height:100%}
-body{background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;min-height:100vh;overflow-x:clip}
-a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+#monitor *{min-width:0}
 .dk-hot{color:var(--warn)}.dk-mute{color:var(--ink3)}
 /* top: status + the sentence */
-.dk-top{flex:none;padding:22px 40px 22px;display:flex;flex-direction:column;gap:8px}
+.dk-top{flex:none;padding:14px 0 18px;display:flex;flex-direction:column;gap:8px}
 .dk-meta{display:flex;align-items:center;gap:16px;font-size:12.5px;color:var(--ink3);letter-spacing:.04em}
 .dk-brand{display:inline-flex;align-items:center;gap:8px;color:var(--ink);font-weight:600;letter-spacing:.12em}.dk-brand small{font-weight:400;color:var(--ink3);letter-spacing:.2em;font-size:10.5px}
 .dk-logo{width:22px;height:22px;flex:none}
@@ -497,9 +643,9 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 @keyframes dk-scroll{from{transform:translateX(0)}to{transform:translateX(-50%)}}
 .dk-ticker:hover .dk-track{animation-play-state:paused}
 /* main: three columns split by hairlines, no cards */
-.dk-main{flex:1;display:grid;grid-template-columns:340px minmax(0,1fr) 340px;padding:0 8px;min-height:660px;max-height:calc(100vh - 150px)}
+.dk-main{flex:1;display:grid;grid-template-columns:minmax(268px,25%) minmax(0,1fr) minmax(268px,25%);padding:0 8px;min-height:660px;max-height:calc(100vh - 150px)}
 @media (min-width:1800px){.dk-main{grid-template-columns:420px minmax(0,1fr) 420px;padding:0 24px}}
-.dk-col{padding:26px 32px 24px;display:flex;flex-direction:column;min-height:0}
+.dk-col{padding:22px clamp(10px,1.6vw,32px) 24px;display:flex;flex-direction:column;min-height:0}
 .dk-col+.dk-col{border-left:1px solid var(--line)}
 .dk-h{display:flex;align-items:baseline;justify-content:space-between;font-size:12px;font-weight:500;color:var(--ink2);letter-spacing:.08em;margin-bottom:6px;flex:none}
 .dk-h span{color:var(--ink3);letter-spacing:.02em}
@@ -536,6 +682,11 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .dk-center{padding:26px 12px 16px}
 .dk-center .dk-h{padding:0 20px}
 .dk-dialwrap{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center}
+@media(min-width:1031px){
+  .dk-dialwrap{flex:none;aspect-ratio:820/640;max-height:clamp(370px,100vh - 380px,680px)}
+  .dk-main{max-height:none;min-height:0}
+  .dk-center{position:sticky;top:0;align-self:start}
+}
 .dk-face{width:100%;height:100%;display:block;overflow:visible}
 .dk-ring{fill:none;stroke:var(--line);stroke-width:3}
 .dk-prog{fill:none;stroke:var(--accent);stroke-width:5;stroke-linecap:round}
@@ -609,159 +760,6 @@ a.dk-pi:hover .dk-pgo{color:var(--ink)}
 .dk-et{white-space:nowrap}
 .dk-ago{color:var(--ink3);font-size:12px;text-align:right;grid-column:3;grid-row:1}
 .dk-ew{grid-column:2 / 4;grid-row:2;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
-@media (max-width:980px){.dk-meta{flex-wrap:wrap}.dk-main{grid-template-columns:1fr;max-height:none}.dk-col+.dk-col{border-left:0;border-top:1px solid var(--line)}.dk-center{min-height:420px}.dk-concl{white-space:normal}.dk-top{padding:16px}}
+@media (max-width:1030px){.dk-meta{flex-wrap:wrap}.dk-main{grid-template-columns:1fr;max-height:none}.dk-col+.dk-col{border-left:0;border-top:1px solid var(--line)}.dk-center{min-height:420px}.dk-concl{white-space:normal}.dk-top{padding:16px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
-</style></head><body>
-<header class="dk-top">
-  <div class="dk-meta"><span class="dk-brand">${LOGO}圆桌派<small>ROUNDTABLE PI</small></span><span class="dk-pill ${level}"><i></i>${esc(pill)}</span><a href="atw.html">ATW 议题 ↗</a><span class="dk-clocks"><span>本地 <b data-tz="">--:--:--</b></span><span>美东 <b data-tz="America/New_York">--:--:--</b></span><span class="dk-mkt" data-days="${esc(JSON.stringify(Object.fromEntries([...marketDays(now.getFullYear()), ...marketDays(now.getFullYear() + 1)].map((d) => [d.date, d]))))}"></span></span><span class="dk-stamp">数据 ${esc(dayWord(now, now))} ${nowHm} · 只给建议，从不下单</span>${THEME_SWITCH}</div>
-  <div class="dk-slides">${slides}</div>${pager}
-</header>
-<div class="dk-ticker" aria-label="行情滚动条"><div class="dk-track"><div>${tickHtml}</div><div aria-hidden="true">${tickHtml}</div></div></div>
-<main class="dk-main">
-  <section class="dk-col">
-    <div class="dk-h">在盯 · ${s.open.length} 只<span>离触发线多远</span></div>
-    <div class="dk-stocks">${stockRows || `<div class="dk-stock"><div class="dk-next">台账里没有在盯的决议</div></div>`}</div>
-    ${rows.length ? `<div class="dk-scale">中点 = 现价 · 两端 = ±${SCALE}%（平方根刻度）</div>` : ""}
-  </section>
-  <section class="dk-col dk-center">
-    <div class="dk-h">24 小时表盘<span>外圈是接下来的事，内圈是过去 24 小时 · 点圆点看详情和结果</span></div>
-    <div class="dk-dialwrap">
-      ${dialSvg}
-      <div class="dk-pop" hidden></div>
-      <script type="application/json" id="dk-pops">${JSON.stringify(pops).replace(/</g, "\\u003c")}</script>
-      <div class="dk-cin" data-runs="${runsJson}">
-        <div class="dk-ck">距下一次自动运行</div>
-        <div class="dk-cd${nextRun && nextRun.at.getTime() - nowMs >= DAY ? " long" : ""}" data-count>${nextRun ? "--:--:--" : "—"}</div>
-        <div class="dk-cw" data-what>${esc(centerWhat)}</div>
-        ${fresh24 ? `<a class="dk-cres" target="_blank" rel="noopener" href="${esc(fileUrl(fresh24.href))}"><span>刚公布 · ${esc(shortMacro(fresh24.name))}</span>${esc(fresh24.headline || "FRED 还没有更新数值")} ↗</a>` : ""}
-      </div>
-    </div>
-  </section>
-  <section class="dk-col">
-    <div class="dk-h">更远 · 24 小时以后<span>它会做的事和市场日程</span></div>
-    <div class="dk-fars">${farRows || `<div class="dk-far"><div class="dk-ft"><div class="dk-fn dk-mute">没有排期</div></div></div>`}</div>
-    <div class="dk-evh"><div class="dk-h">值守证据<span>最近 2 次运行</span></div>${evid}${s.scorecard ? `<a class="dk-score" target="_blank" rel="noopener" href="${esc(fileUrl("reports/scorecard.html"))}"><b>决议成绩单 ↗</b>${esc(s.scorecard)}</a>` : ""}</div>
-  </section>
-</main>
-<script>
-const PAGE_LOAD = Date.now();
-{
-  // Local and New York clocks, plus the US market session (regular 9:30–16:00 ET, Mon–Fri; exchange holidays not counted).
-  const nowAt = () => new Date(Date.now() + (document.documentElement.dataset.now ? Date.parse(document.documentElement.dataset.now) - PAGE_LOAD : 0));
-  const fmt = (tz) => new Intl.DateTimeFormat("en-GB", { timeZone: tz || undefined, hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-  const clocks = [...document.querySelectorAll(".dk-clocks b")].map((el) => [el, fmt(el.dataset.tz)]);
-  const ny = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", weekday: "short", hour: "numeric", minute: "numeric", hour12: false });
-  const mkt = document.querySelector(".dk-mkt");
-  const days = JSON.parse(mkt.dataset.days || "{}"); // NYSE holidays and 13:00 early closes, by ET date
-  const tickClock = () => {
-    const t = nowAt();
-    for (const [el, f] of clocks) el.textContent = f.format(t);
-    const p = Object.fromEntries(ny.formatToParts(t).map((x) => [x.type, x.value]));
-    const m = (Number(p.hour) % 24) * 60 + Number(p.minute), wk = !["Sat", "Sun"].includes(p.weekday);
-    const day = days[p.year + "-" + p.month + "-" + p.day];
-    const close = day?.close ? 780 : 960, post = day?.close ? 1020 : 1200; // early close: 13:00, after-hours to 17:00
-    const [txt, open] = !wk ? ["周末休市", false] : day && !day.close ? ["休市 · " + day.name, false]
-      : m >= 570 && m < close ? [day ? "美股盘中 · 13:00 提前收盘" : "美股盘中", true] : m >= 240 && m < 570 ? [day ? "盘前 · 今天 13:00 收盘" : "盘前", false] : m >= close && m < post ? ["盘后", false] : ["休市", false];
-    mkt.textContent = txt; mkt.classList.toggle("open", open);
-  };
-  tickClock(); setInterval(tickClock, 1000);
-}
-{
-  const slides = [...document.querySelectorAll(".dk-slide")], dots = [...document.querySelectorAll(".dk-pager button")];
-  if (slides.length > 1) {
-    let i = 0, hold = false;
-    const show = (n) => { i = (n + slides.length) % slides.length; slides.forEach((el, k) => el.classList.toggle("on", k === i)); dots.forEach((el, k) => el.classList.toggle("on", k === i)); };
-    dots.forEach((d, k) => d.addEventListener("click", () => show(k)));
-    const top = document.querySelector(".dk-top");
-    top.addEventListener("mouseenter", () => (hold = true));
-    top.addEventListener("mouseleave", () => (hold = false));
-    setInterval(() => { if (!hold && !matchMedia("(prefers-reduced-motion: reduce)").matches) show(i + 1); }, 8000);
-  }
-}
-{
-  const root = document.documentElement;
-  const off = root.dataset.now ? Date.parse(root.dataset.now) - Date.now() : 0;
-  const pad = (n) => String(n).padStart(2, "0");
-  const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
-    return (d ? d + " 天 " : "") + pad(h) + ":" + pad(m) + ":" + pad(s % 60); };
-  const CX = ${CX}, CY = ${CY}, WIN = ${WINDOW};
-  const cin = document.querySelector(".dk-cin");
-  const runs = JSON.parse(cin.dataset.runs || "[]");
-  const hand = document.querySelector(".dk-hand");
-  const prog = document.querySelector(".dk-prog");
-  const marks = document.querySelectorAll("[data-t]");
-  const tick = () => {
-    const now = new Date(Date.now() + off), t = now.getTime();
-    const deg = (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) / 86400 * 360;
-    if (hand) hand.setAttribute("transform", "rotate(" + deg.toFixed(2) + " " + CX + " " + CY + ")");
-    const next = runs.find((r) => Date.parse(r.t) > t);
-    const cd = cin.querySelector("[data-count]");
-    if (next) {
-      const left = Date.parse(next.t) - t;
-      cd.textContent = fmt(left); cd.classList.toggle("long", left >= 86400000);
-      if (prog) { const c = +prog.dataset.c; prog.setAttribute("stroke-dasharray", (c * Math.min(1, left / WIN)).toFixed(1) + " " + c.toFixed(1)); prog.setAttribute("transform", "rotate(" + (deg - 90).toFixed(2) + " " + CX + " " + CY + ")"); }
-    } else if (runs.length) { cd.textContent = "运行中…"; if (prog) prog.setAttribute("stroke-dasharray", "0 9999"); }
-    for (const m of marks) m.classList.toggle("dk-done", Date.parse(m.dataset.t) <= t);
-    const ck = document.querySelector("[data-clock]");
-    if (ck) ck.textContent = pad(now.getHours()) + ":" + pad(now.getMinutes()) + ":" + pad(now.getSeconds());
-  };
-  tick(); setInterval(tick, 1000);
-}
-{
-  // Dial popovers: hover previews, click pins (a dot with one link opens it), Esc or a click elsewhere closes.
-  const wrap = document.querySelector(".dk-dialwrap");
-  const pop = wrap && wrap.querySelector(".dk-pop");
-  const data = JSON.parse((document.getElementById("dk-pops") || {}).textContent || "[]");
-  let pinned = null;
-  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  const base = "";
-  const show = (el) => {
-    const items = data[+el.dataset.pop] || [];
-    pop.innerHTML = items.map((i) => {
-      const body = '<div class="dk-pw">' + esc(i.when) + '</div><div class="dk-pt">' + esc(i.title) + '</div>' + (i.sub ? '<div class="dk-ps">' + esc(i.sub) + '</div>' : '') + (i.href ? '<span class="dk-pgo">打开 ↗</span>' : '');
-      return i.href ? '<a class="dk-pi ' + i.tone + '" target="_blank" rel="noopener" href="' + esc(base + i.href) + '">' + body + '</a>' : '<div class="dk-pi ' + i.tone + '">' + body + '</div>';
-    }).join("");
-    pop.hidden = false;
-    const w = wrap.getBoundingClientRect(), r = el.getBoundingClientRect();
-    const outward = r.left + r.width / 2 > w.left + w.width / 2; // open away from the center, so the countdown stays visible
-    let x = outward ? r.right - w.left + 6 : r.left - w.left - pop.offsetWidth - 6;
-    let y = r.top - w.top + r.height / 2 - pop.offsetHeight / 2;
-    x = Math.max(4, Math.min(x, w.width - pop.offsetWidth - 4));
-    y = Math.max(4, Math.min(y, w.height - pop.offsetHeight - 4));
-    pop.style.left = x + "px"; pop.style.top = y + "px";
-  };
-  // leaving a dot starts a short grace period, so the pointer can cross the gap into the popover
-  let timer = 0, owner = null;
-  const cancel = () => { clearTimeout(timer); timer = 0; };
-  const hide = () => { cancel(); timer = setTimeout(() => { if (!pinned) { pop.hidden = true; owner = null; } }, 350); };
-  const unpin = () => { cancel(); if (pinned) pinned.classList.remove("on"); pinned = null; owner = null; pop.hidden = true; };
-  if (pop) {
-    for (const el of wrap.querySelectorAll("[data-pop]")) {
-      el.addEventListener("mouseenter", () => { cancel(); if (!pinned && owner !== el) { owner = el; show(el); } });
-      el.addEventListener("mouseleave", hide);
-      el.addEventListener("focus", () => { cancel(); if (!pinned) { owner = el; show(el); } });
-      el.addEventListener("blur", hide);
-      const open = (ev) => {
-        ev.stopPropagation();
-        const items = data[+el.dataset.pop] || [];
-        const links = items.filter((i) => i.href);
-        if (items.length === 1 && links.length === 1) { window.open(base + links[0].href, "_blank", "noopener"); return; }
-        if (pinned === el) return unpin();
-        if (pinned) pinned.classList.remove("on");
-        pinned = el; owner = el; el.classList.add("on"); show(el);
-      };
-      el.addEventListener("click", open);
-      el.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(ev); } });
-    }
-    pop.addEventListener("mouseenter", cancel);
-    pop.addEventListener("mouseleave", hide);
-    pop.addEventListener("click", (ev) => ev.stopPropagation());
-    document.addEventListener("click", unpin);
-    document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") unpin(); });
-  }
-}
-</script>
-${THEME_JS}
-</body></html>
 `;
-}

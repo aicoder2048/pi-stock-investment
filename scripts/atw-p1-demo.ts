@@ -71,7 +71,7 @@ export async function demo(root: string) {
     writeFileSync(report, JSON.stringify(summary, null, 2));
     writeFileSync(
       html,
-      renderBoard(board, clock(), true, false, false)
+      renderBoard(board, clock(), true)
         .replace('<a href="atw.html">我的议题</a>', '<a href="atw-p1-demo.json">示例数据 ↗</a>')
         .replace(
           "验证快照 · 虚构持仓，不执行监控。",

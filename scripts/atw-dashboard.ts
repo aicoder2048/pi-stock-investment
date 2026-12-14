@@ -4,6 +4,8 @@ import { renderOpinion } from "./atw-markdown";
 import type { Brief } from "../extensions/atw/ask";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { collect, agenda, type Status } from "./dashboard-state";
+import { FAVICON, LOGO, monitorStyle, renderHtml } from "./dashboard-page";
 import { attributionReport, readBoard, type Board, type BoardCase, type BoardRun, type Research } from "../extensions/atw/queries";
 import { THEME_CSS, THEME_HEAD, THEME_JS, THEME_SWITCH } from "./themes";
 
@@ -75,10 +77,10 @@ const todo = (c: BoardCase) =>
   );
 const result = (r: BoardRun) => (r.workflow === "legacy@1" ? "旧台账迁入" : r.missing ? "无方案" : label(r.action ?? r.state));
 
-function researchRows(rows: Research[]) {
+function researchRows(rows: Research[], indexed = false) {
   return rows
     .map(
-      (row) => `<section class="study"><small>${stamp(row.asOf)} · ${esc(row.method)}</small>
+      (row, i) => `<section class="study"${indexed ? ` id="study-${i}"` : ""}><small>${stamp(row.asOf)} · ${esc(row.method)}</small>
   <h3>${esc(row.symbol)} ${label(row.method)} ${row.kind === "waiting_data" ? " · 待补资料" : ""}</h3><p>${esc(row.summary)}</p>
   ${row.caseId ? `<small>议题 ${esc(row.caseId)}</small>` : ""}</section>`,
     )
@@ -113,8 +115,7 @@ function attributionView(scores: BoardCase["scores"]) {
   <small>假设按草案价进场并持有至期末，按原拟数量 × 快照收盘价归一化。未模拟实际成交、止损或费用。</small>`;
 }
 
-function attributionOverview(board: Board, validation: boolean) {
-  const report = attributionReport(board);
+function attributionOverview(report: ReturnType<typeof attributionReport>, validation: boolean) {
   const rows = report.horizons.filter((h) => h.scored);
   const scored = report.rows.filter((s) => s.attribution);
   const pending = scored.filter((s) => !s.reviewedAt);
@@ -128,7 +129,7 @@ function attributionOverview(board: Board, validation: boolean) {
         : choice === "ignore" && s.excess! > 0
           ? "忽略后跑赢，核对放弃理由"
           : "对照反方证据";
-    return `<tr><td>${esc(s.symbol)} · ${short(s.decisionId)}</td><td>D+${s.horizon} · ${esc(s.revision)}</td><td>${choice === "accept" ? "采纳" : choice === "ignore" ? "忽略" : status[s.response.status]}</td><td>${pct(s.excess)}</td><td>${s.reviewedAt ? "已复盘" : focus}</td></tr>`;
+    return `<tr><td><a href="#run-${esc(s.runId)}">${esc(s.symbol)} · ${short(s.decisionId)}</a></td><td>D+${s.horizon} · ${esc(s.revision)}</td><td>${choice === "accept" ? "采纳" : choice === "ignore" ? "忽略" : status[s.response.status]}</td><td>${pct(s.excess)}</td><td>${s.reviewedAt ? "已复盘" : focus}</td></tr>`;
   });
   if (!rows.length) return "";
   return `<details${pending.length ? " open" : ""}><summary>决策复盘 · 待复盘 ${pending.length} / ${scored.length} 个评分窗口</summary>
@@ -159,7 +160,7 @@ function runView(r: BoardRun, c: BoardCase, validation: boolean) {
       : ["stale", "failed"].includes(r.state)
         ? "refresh"
         : "";
-  return `<section class="run">
+  return `<section class="run" id="run-${esc(r.id)}">
   <div class="line"><h3>${r.workflow === "legacy@1" ? "历史记录" : r.workflow === "earnings-event@1" ? "财报事件复评" : r.baseDecisionId ? "复评" : "初评"} · ${result(r)}${r.action === "approve" ? " " + esc(r.quantity) + " 股" : ""}</h3>
   ${current && r.workflow !== "legacy@1" ? `<span class="tag">当前决议</span>` : ""}<small>${stamp(r.created)}</small></div>
   <small>${esc(r.day)} 收盘 ${esc(price(r.close))}${r.workflow === "legacy@1" ? "" : " · " + esc(r.model)}${r.baseDecisionId ? " · 基于 " + short(r.baseDecisionId) : ""}</small>
@@ -169,7 +170,7 @@ function runView(r: BoardRun, c: BoardCase, validation: boolean) {
   ${r.roster?.length ? `<details class="manager-plan"><summary>为什么请这些专家 · ${r.roster.length} 位</summary>${r.roster.map((job) => `<div><b>${label(job.expert)}</b><span>${esc(job.purpose)}</span></div>`).join("")}</details>` : ""}
   ${backtestView(r.backtest)}
   ${r.error ? `<p class="warn">${esc(r.error)}</p>` : ""}
-  ${r.reason || r.missing ? `<p>${esc(r.reason ?? r.missing)}</p>` : ""}
+  ${r.reason || r.missing ? `<div class="opinion">${renderOpinion(r.reason ?? r.missing ?? "")}</div>` : ""}
   ${
     r.risk || r.redteam
       ? `<div class="review"><b>风控</b> ${esc(r.risk ?? "待审")}　<b>反方</b> ${esc(r.redteam ?? "待审")}
@@ -190,6 +191,7 @@ function runView(r: BoardRun, c: BoardCase, validation: boolean) {
 function caseView(c: BoardCase, board: Board, validation: boolean) {
   return `<div class="line"><h2>${esc(c.symbol)}</h2><span class="tag">${c.closedAt ? "已关闭" : c.direction === "short" ? "原假设 · 看空" : c.direction === "long" ? "原假设 · 看多" : "无方向"}</span><small>议题 ${short(c.id)}</small></div>
   <p class="question">${esc(c.question)}</p>
+  ${!validation ? `<a href="#symbol-${esc(encodeURIComponent(c.symbol))}">查看该标的全部动态 ›</a>` : ""}
   <details><summary>议题编号与创建时间</summary>${esc(c.id)} · ${stamp(c.created)}</details>
   ${
     c.watches.length
@@ -243,7 +245,7 @@ function excerpt(markdown: string) {
         .replace(/\*\*|`/g, "")
         .trim(),
     )
-    .filter((p) => p && !p.startsWith("|"));
+    .filter((p) => p && !p.startsWith("|") && !/^(研究判断|结论|判断)[：:]?$/.test(p));
   const first = paragraphs.find((p) => /^(结论|判断)[：:]/.test(p)) ?? paragraphs[0] ?? "展开查看原文";
   const lead = first.replace(/^结论[：:]\s*/, "").split(/(?<=[。！？])/, 1)[0];
   return lead.length > 145 ? "详见下方报告中的完整判断。" : lead;
@@ -401,7 +403,7 @@ function timeline(b: Brief, id: (n: number) => string) {
 
 function briefing(board: Board) {
   if (!board.briefs?.length) return "";
-  return `<section class="briefs"><h4>研究委托 · 最近 ${board.briefs.length} 份</h4>${board.briefs
+  return `<section class="briefs"><h4>研究委托 · 最近 ${board.briefs.length} 份（最多 20 份）</h4>${board.briefs
     .map((b, i) => {
       const opinions = b.steps.filter((s) => s.state === "opinion");
       const missing = b.steps.filter((s) => s.state === "missing");
@@ -432,7 +434,7 @@ function briefing(board: Board) {
       const link = (n: number) =>
         Number.isInteger(n) && n > 0 && n <= b.steps.length ? ` <a href="#${id(n)}" class="ref" aria-label="查看依据 ${n}">[${n}]</a>` : "";
       const point = (p: NonNullable<Brief["synthesis"]>["answer"]) => esc(p.text) + p.refs.map(link).join("");
-      return `<details class="brief"${i === 0 ? " open" : ""}>
+      return `<details class="brief" id="brief-${briefId(b)}"${i === 0 ? " open" : ""}>
  <summary><b>${esc(b.symbol)}</b>　${esc(b.question)} <small>${stamp(b.created)}</small></summary>
  <div class="briefbody">
  <small>${mode} · ${opinions.length} 份${b.manager?.host ? "分析记录" : "专家意见"} · 未形成新决议${b.caseId ? " · 议题 " + esc(b.caseId) : ""}</small>
@@ -547,7 +549,198 @@ ol{display:flex;gap:8px 16px;flex-wrap:wrap;padding:0;list-style:none;font-size:
 @media(max-width:740px){main{padding:14px}header,nav{gap:8px 14px}nav{display:grid;grid-template-columns:repeat(3,1fr);gap:2px 8px}.layout{display:block}aside{position:static;max-height:245px;margin-bottom:16px}.run,.study{padding:14px}nav button{padding:4px 0}.line{gap:6px}.line small{margin-left:0}h1{font-size:24px}}
 `;
 
-export function renderBoard(board: Board, generated: string, validation = false, alternate = false, dashboard = true) {
+type TimelineItem = { at: string; title: string; detail: string; target: string };
+
+function overview(board: Board, status: Status, pending: number) {
+  const history = new Map<string, TimelineItem[]>();
+  function add(symbol: string, at: string, title: string, detail: string, target: string) {
+    if (!history.has(symbol)) history.set(symbol, []);
+    history.get(symbol)!.push({ at, title, detail, target });
+  }
+  const briefs = board.briefs ?? [];
+  const priorities: string[] = [];
+  const noProposal = new Set<string>();
+  function priority(target: string, title: string, reason: string) {
+    priorities.push(`<a href="#${esc(target)}"><b>${esc(title)}</b><span>${esc(reason)}</span><i>›</i></a>`);
+  }
+  for (const issue of status.problems) priority("monitor", "后台任务", issue);
+  for (const c of board.cases) {
+    const target = "case-" + c.id;
+    if (c.closedAt) add(c.symbol, c.closedAt, "议题已关闭", c.question, target);
+    if (!c.runs.length) add(c.symbol, c.created, "待启动", c.question, target);
+    for (const r of c.runs) {
+      const stage = r.workflow === "legacy@1" ? "历史决议" : r.baseDecisionId ? "复评" : "初评";
+      add(c.symbol, r.decidedAt ?? r.created, stage + " · " + result(r), excerpt(r.missing ?? r.reason ?? c.question), "run-" + r.id);
+    }
+    const latest = c.runs[0];
+    if (!c.closedAt && latest?.missing) noProposal.add(c.symbol);
+    if (!c.closedAt && latest && (todo(c) || latest.missing))
+      priority("run-" + latest.id, c.symbol + " · " + result(latest), excerpt(latest.missing || latest.error || c.question));
+    for (const h of c.hits) add(c.symbol, h.detected, "触发复查", h.day + (h.close === null ? "" : " · 收盘 " + price(h.close)), target);
+    for (const r of c.responses) add(c.symbol, r.created, "个人回应", label(r.choice), target);
+    for (const s of c.scores) {
+      const run = c.runs.find((r) => r.decisionId === s.decisionId);
+      const link = run ? "run-" + run.id : target;
+      add(c.symbol, s.created, "D+" + s.horizon + " · " + label(s.state), s.excess === null ? s.reason ?? "" : "超额 " + pct(s.excess), link);
+      if (s.reviewedAt) add(c.symbol, s.reviewedAt, "D+" + s.horizon + " · 已复盘", "查看决议与归因", link);
+    }
+  }
+  if (pending) priority("review", "待复盘", pending + " 个已评分窗口尚未记录反证与下次核查条件");
+  briefs.forEach((b) => add(b.symbol, b.created, "研究简报", b.question, "brief-" + briefId(b)));
+  board.research.forEach((r, i) => {
+    if (r.symbol) add(r.symbol, r.asOf, label(r.method), r.summary, "study-" + i);
+  });
+  const active = new Set(status.open.map((e) => e.symbol));
+  const rules = status.open.reduce((n, e) => n + e.lines.length, 0);
+  const metrics = [
+    ["监控标的", active.size, "monitor"],
+    ["生效条件", rules, "monitor"],
+    ["开放议题", board.cases.filter((c) => !c.closedAt).length, "committee"],
+    ["待复盘窗口", pending, "review"],
+  ];
+  const latest = briefs[0];
+  const agendaRows = agenda(status, 8, 6).map((a) => `<div><time>${a.date.getMonth() + 1}/${a.date.getDate()}　${esc(a.time)}</time><span>${esc(a.title)}</span></div>`);
+  const sorted = [...history].map(([symbol, items]) => ({
+    symbol,
+    items: items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)),
+  })).sort((a, b) => Date.parse(b.items[0].at) - Date.parse(a.items[0].at));
+  const lines = sorted.map(({symbol, items}) => {
+    const latest = items[0];
+    const rows = items.map((item) => `<a href="#${esc(item.target)}"><time>${stamp(item.at)}</time><b>${esc(item.title)}</b><span>${esc(item.detail)}</span><i>›</i></a>`).join("");
+    return `<details class="stock-history" id="symbol-${esc(encodeURIComponent(symbol))}">
+    <summary><strong>${esc(symbol)}</strong><span>${esc(latest.title)}</span><time>${stamp(latest.at)}</time><small>${active.has(symbol) ? (noProposal.has(symbol) ? "另有旧决议监控中" : "监控中") : "无生效条件"}</small></summary>
+    ${rows}</details>`;
+  });
+  return `<div class="stats">${metrics.map(([name, value, tab]) => `<a href="#${tab}">${name}<strong>${value}</strong></a>`).join("")}</div>
+  ${latest ? `<a class="last-brief" href="#brief-${briefId(latest)}"><b>最新研究 · ${esc(latest.symbol)}</b><span>${esc(latest.question)}</span><time>${stamp(latest.created)} ›</time></a>` : ""}
+  <div class="digest">
+    <section><div class="line"><h3>需要关注</h3><a href="#committee">查看议题 ›</a></div>
+      ${priorities.join("") || '<p class="muted">暂无待处理事项。</p>'}
+    </section>
+    <section><div class="line"><h3>近期日程</h3><a href="#monitor">事件表盘 ›</a></div>
+      ${agendaRows.join("") || '<p class="muted">未来一周暂无排期。</p>'}
+    </section>
+  </div>
+  <div class="line history-title"><h3>按标的追踪</h3><small>展开查看研究、决议与复评 · 简报仅含最近 20 份</small></div>
+  ${lines.join("") || '<a href="#research">还没有记录，去研究中心发起委托 ›</a>'}`;
+}
+
+const workspaceStyle = `
+main{max-width:1440px}
+header strong{display:inline-flex;align-items:center;gap:8px;font-size:16px}
+header .health{margin-right:auto;font-size:13px}
+header a:last-of-type{margin-right:0}
+.tabs{display:flex;gap:clamp(12px,3vw,40px);flex-wrap:wrap;margin:0 0 24px;border-bottom:1px solid var(--line)}
+.tabs a{color:var(--ink2);padding:14px 0 11px;border-bottom:3px solid transparent;font-size:16px;font-weight:600}
+.tabs a[aria-current]{color:var(--accent);border-color:currentColor}
+.tabs a:hover{text-decoration:none;color:var(--ink)}
+.stats,.digest{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:18px 0}
+.stats a,.digest section,.stock-history{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px}
+.stats a{color:var(--ink2);font-size:13px}
+.stats a:hover,.stock-history[open]{border-color:var(--accent);text-decoration:none}
+.stats strong{display:block;font:600 32px/1.25 system-ui;color:var(--ink);margin-top:5px}
+.digest{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
+.last-brief{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;padding:13px 20px;background:var(--accent-soft);border-radius:10px;overflow-wrap:anywhere}
+.last-brief span{color:var(--ink)}.last-brief time{margin-left:auto;font-size:13px}
+.digest .line{justify-content:space-between;padding-bottom:10px}
+.digest section>a,.digest section>div:not(.line),.stock-history a{display:grid;align-items:baseline;gap:12px;padding:11px 0;border-top:1px solid var(--line2);overflow-wrap:anywhere;color:var(--ink)}
+.digest section>a{grid-template-columns:auto 1fr auto}
+.digest section>a b{color:var(--warn)}
+.digest section>div:not(.line){grid-template-columns:110px 1fr}
+.digest section>a span,.stock-history a span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.digest time,.stock-history time{color:var(--ink2);font-size:13px}
+.digest i,.stock-history i{font-style:normal;color:var(--accent);font-weight:bold}
+.history-title{margin-top:30px}
+.stock-history{padding:0 20px;color:var(--ink);font-size:14px}
+.stock-history summary{display:grid;align-items:center;grid-template-columns:12px 1fr 2fr 2fr 1fr;gap:12px;padding:15px 0}
+.stock-history summary::before{content:"▸";color:var(--ink2)}
+.stock-history[open] summary::before{content:"▾"}
+.stock-history strong{color:var(--accent);font-size:16px}
+.stock-history small{text-align:right}
+.stock-history a{grid-template-columns:170px 160px 1fr auto;font-size:13px}
+.stock-history a b{font-weight:500}
+.stock-history a:hover,.digest section>a:hover{color:var(--accent);text-decoration:none}
+.slot{scroll-margin-top:14px}
+#monitor{line-height:1.45}
+#monitor .dk-sym{color:var(--accent)}
+#monitor .dk-clocks{flex-wrap:wrap}
+@media(max-width:740px){
+  .tabs{display:flex;flex-wrap:nowrap;overflow:auto;white-space:nowrap;gap:16px}
+  .tabs a{font-size:14px}
+  .stats{grid-template-columns:1fr 1fr;gap:8px}
+  .stats a,.digest section,.stock-history{padding:10px 12px}
+  .digest{grid-template-columns:1fr}
+  .stock-history summary{grid-template-columns:12px 1fr 1.6fr;gap:5px;padding:0}
+  .stock-history summary time{grid-column:2/4}
+  .stock-history small{grid-column:2/4;text-align:left}
+  .stock-history a{grid-template-columns:1fr auto;gap:4px;margin-top:8px}
+  .stock-history a span{grid-column:1/-1}.stock-history a i{display:none}
+  .digest section>a{grid-template-columns:1fr auto;gap:6px}
+  .digest section>a span{grid-column:1/-1}
+  .digest section>a i{grid-area:1 / 2}
+  .brief .quality>div,.manager-plan>div,.brief .lead .key{display:block}
+  header .rtp-theme{margin-left:0}
+}
+`;
+
+const workspaceScript = `<script>{
+  const tabs = [...document.querySelectorAll(".tabs a")];
+  const panels = [...document.querySelectorAll("[data-panel]")];
+  const filters = [...document.querySelectorAll("[data-filter]")];
+  const items = [...document.querySelectorAll("[data-index]")];
+  const views = [...document.querySelectorAll("#detail > article")];
+  const search = document.querySelector("#cases input");
+  let group = "0", index = 0;
+  function update(){
+    const q = search.value.trim().toLowerCase();
+    filters.forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.filter===group)));
+    items.forEach(b=>b.hidden=!b.dataset.groups.split(" ").includes(group)||!(b.textContent+b.dataset.id).toLowerCase().includes(q));
+    if(!items[index]||items[index].hidden) index=items.findIndex(b=>!b.hidden);
+    document.getElementById("empty").hidden=index>=0;
+    items.forEach((b,i)=>{b.setAttribute("aria-pressed",String(i===index));views[i].hidden=i!==index});
+  }
+  if (search) {
+    filters.forEach(b=>b.onclick=()=>{group=b.dataset.filter;update()});
+    items.forEach((b,i)=>b.onclick=()=>{index=i;update()});
+    search.oninput=update;
+    update();
+  }
+
+  function navigate() {
+    const target=document.getElementById(location.hash.slice(1));
+    const panel=target?.closest("[data-panel]") || panels[0];
+    if (!panel) return;
+    panels.forEach(p=>p.hidden=p!==panel);
+    tabs.forEach(a=>{
+      if (a.hash==="#"+panel.id) a.setAttribute("aria-current","page");
+      else a.removeAttribute("aria-current");
+    });
+    const view=target?.closest("#detail > article");
+    if(view){
+      group="0";search.value="";index=views.indexOf(view);update();
+    }
+    if(target && target!==panel){
+      for(let node=target;node && node!==panel;node=node.parentElement)
+        if(node.tagName==="DETAILS") node.open=true;
+      target.scrollIntoView({block:"start"});
+    } else window.scrollTo(0,0);
+  }
+  if (panels.length) {
+    window.addEventListener("hashchange",navigate);
+    document.addEventListener("click",ev=>{
+      const a=ev.target.closest("a");
+      if(a && a.getAttribute("href")===location.hash){ev.preventDefault();navigate()}
+    });
+    navigate();
+    setInterval(()=>{
+      const monitor=document.getElementById("monitor");
+      if (monitor && !monitor.hidden && !document.hidden && !document.querySelector(".dk-pop:not([hidden])") && !window.getSelection()?.toString()) location.reload();
+    },300000);
+  }
+}</script>`;
+
+function committee(board: Board, validation: boolean, alternate: boolean) {
+  const { cases } = board;
   const filters = [
     ["全部议题", () => true],
     ["待处理", todo],
@@ -555,38 +748,9 @@ export function renderBoard(board: Board, generated: string, validation = false,
     ["待评分", (c: BoardCase) => c.scores.some((s) => s.state === "pending")],
     ["已关闭", (c: BoardCase) => !!c.closedAt],
   ] as const;
-  const { cases, research } = board;
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">${THEME_HEAD}<meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>圆桌派 · ATW ${validation ? "验证记录" : "议题看板"}</title><style>${THEME_CSS}${style}</style></head>
-  <body><main><header><strong><b>π</b> 圆桌派</strong>${dashboard ? '<a href="dashboard.html">事件表盘</a>' : ""}
-  ${validation ? '<a href="atw.html">我的议题</a>' : alternate ? '<a href="atw-validation.html">验证记录 ↗</a>' : ""}${THEME_SWITCH}</header>
-  <div class="line"><h1>ATW · ${validation ? "验证记录" : "议题看板"}</h1><small>快照 ${stamp(generated)}</small></div>
-  <div class="${validation ? "warn" : "muted"}">${validation ? "验证快照 · 虚构持仓，不执行监控。" : "本地只读 · 运行 just atw dashboard 更新快照。"} 仅供研究，不下单。</div>
-  ${
-    board.error
-      ? `<p role="alert" class="warn">${esc(board.error)}</p>`
-      : `
-  ${
-    validation
-      ? ""
-      : `<details class="guide"><summary>发起研究委托</summary>
-  <p>先看分工。只读本地行情，不联网、不调用模型，也不保存委托。</p>
-  <code>just atw plan "请研究 NVDA 是否值得投资"</code>
-  <p>把问题交给研究经理。下面的命令会联网、调用专家并按需补查，可能计费。</p>
-  <code>just trader-mode "请研究 NVDA 是否值得投资" --open</code>
-  <p>只采集公开数据并核查，不调用模型。</p>
-  <code>just atw auto "研究 NVDA 财报" --data-only --open</code>
-  <p>仅查询本地资料时，选择下面的命令。</p>
-  <code>just atw ask "请研究 NVDA 是否值得投资" --open</code>
-  <code>just atw ask "复查 NVDA 财报和投资逻辑" --open</code>
-  <code>just atw ask "回测 NVDA 突破策略" --plan trading/examples/assessment-bt.json --open</code>
-  <p>最后一条使用历史示例规则。为 ask 另加 --experts 可调用 AI 专家，可能计费。</p></details>`
-  }
-  ${briefing(board)}
-  ${attributionOverview(board, validation)}
-  <nav aria-label="筛选" ${board.briefs?.length && !cases.length && !research.length ? "hidden" : ""}>${filters.map(([name, matches], i) => `<button data-filter="${i}">${name}<b>${cases.filter(matches).length}</b></button>`).join("")}
-  <button data-filter="research">研究记录<b>${research.length}</b></button></nav>
-  <div id="cases" class="layout" ${board.briefs?.length && !cases.length && !research.length ? 'style="display:none"' : ""}>
+  return `<nav aria-label="筛选">${filters.map(([name, matches], i) => `<button data-filter="${i}">${name}<b>${cases.filter(matches).length}</b></button>`).join("")}
+</nav>
+  <div id="cases" class="layout">
   <aside><input type="search" placeholder="搜索标的、问题或议题编号" aria-label="搜索议题">
   ${cases
     .map(
@@ -598,48 +762,75 @@ export function renderBoard(board: Board, generated: string, validation = false,
   <span>${esc(c.question)}</span><small>${c.runs.length} 次评估</small><time>${esc(c.created.slice(0, 10))}</time></button>`,
     )
     .join("")}</aside>
-  <div id="detail">${cases.map((c) => `<article hidden>${caseView(c, board, validation)}</article>`).join("")}
-  <div class="empty" id="empty">${cases.length || board.briefs?.length ? "没有匹配的议题。" : `<h3>还没有议题</h3><p>先在终端提出一个研究问题。提交正式议题后，还能跟踪委员会决议。</p><code>just atw ask &quot;请研究 NVDA 是否值得投资&quot; --open</code>${alternate ? '<a href="atw-validation.html">查看独立验证记录 ↗</a>' : ""}`}</div></div></div>
-  <div id="research" hidden>${researchRows(research) || '<div class="empty">尚无研究记录。运行 just atw methods 查看可用方法。</div>'}</div>
-  <script>{
-    const buttons=[...document.querySelectorAll('[data-filter]')], items=[...document.querySelectorAll('[data-index]')], views=document.querySelectorAll('article'), search=document.querySelector('input');
-    let group=${!cases.length && research.length ? '"research"' : '"0"'}, index=0;
-    document.querySelectorAll("a.ref").forEach(link=>link.addEventListener("click",()=>{
-      const report=document.getElementById(link.hash.slice(1))?.closest(".expert-report,.timeline");
-      if(report)report.open=true;
-    }));
-    function update(){
-      const studies=group==='research', q=search.value.trim().toLowerCase();
-      document.getElementById('cases').hidden=studies;
-      document.getElementById('research').hidden=!studies;
-      buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.filter===group)));
-      items.forEach(b=>b.hidden=!b.dataset.groups.split(' ').includes(group)||!(b.textContent+b.dataset.id).toLowerCase().includes(q));
-      if(!items[index]||items[index].hidden) index=items.findIndex(b=>!b.hidden);
-      document.getElementById('empty').hidden=index>=0;
-      items.forEach((b,i)=>{b.setAttribute('aria-pressed',String(i===index));views[i].hidden=i!==index});
-    }
-    buttons.forEach(b=>b.onclick=()=>{group=b.dataset.filter;update()});
-    items.forEach((b,i)=>b.onclick=()=>{index=i;update()});
-    search.oninput=update;update()
-  }</script>`
-  }
-  </main>${THEME_JS}</body></html>`;
+  <div id="detail">${cases.map((c) => `<article hidden id="case-${esc(c.id)}">${caseView(c, board, validation)}</article>`).join("")}
+  <div class="empty" id="empty">${cases.length ? "没有匹配的议题。" : board.briefs?.length ? '<a href="#research">研究简报已保存。可在研究中心查看提交投委会的条件。</a>' : `<h3>还没有议题</h3><p>先在终端提出一个研究问题。提交正式议题后，还能跟踪委员会决议。</p><code>just atw ask &quot;请研究 NVDA 是否值得投资&quot; --open</code>${alternate ? '<a href="atw-validation.html">查看独立验证记录 ↗</a>' : ""}`}</div></div></div>`;
 }
 
-export function writeBoard(root: string) {
+const guide = `<details class="guide"><summary>发起研究委托</summary>
+  <p>先看分工。只读本地行情，不联网、不调用模型，也不保存委托。</p>
+  <code>just atw plan "请研究 NVDA 是否值得投资"</code>
+  <p>把问题交给研究经理。下面的命令会联网、调用专家并按需补查，可能计费。</p>
+  <code>just trader-mode "请研究 NVDA 是否值得投资" --open</code>
+  <p>只采集公开数据并核查，不调用模型。</p>
+  <code>just atw auto "研究 NVDA 财报" --data-only --open</code>
+  <p>仅查询本地资料时，选择下面的命令。</p>
+  <code>just atw ask "请研究 NVDA 是否值得投资" --open</code>
+  <code>just atw ask "复查 NVDA 财报和投资逻辑" --open</code>
+  <code>just atw ask "回测 NVDA 突破策略" --plan trading/examples/assessment-bt.json --open</code>
+  <p>最后一条使用历史示例规则。为 ask 另加 --experts 可调用 AI 专家，可能计费。</p></details>`;
+
+function panels(board: Board, validation: boolean, alternate: boolean, status?: Status) {
+  if (board.error) return `<p role="alert" class="warn">${esc(board.error)}</p>`;
+  const report = attributionReport(board);
+  const pending = report.rows.filter((s) => s.attribution && !s.reviewedAt).length;
+  const sections = [];
+  if (status && !validation) {
+    sections.push({ id: "today", name: "今日概览", body: overview(board, status, pending) });
+  }
+  const research = `${validation ? "" : guide}${briefing(board)}
+    <h4>研究记录 · ${board.research.length}</h4>
+    ${researchRows(board.research, true) || '<div class="empty">尚无研究记录。运行 just atw methods 查看可用方法。</div>'}`;
+  sections.push({ id: "research", name: "研究中心", body: research });
+  if (status && !validation) {
+    sections.push({ id: "monitor", name: "持续监控", body: renderHtml(status) });
+  }
+  sections.push({ id: "committee", name: "投委会", body: committee(board, validation, alternate) });
+  const review = attributionOverview(report, validation) || '<div class="empty">暂无可归因的评分。决议到达评分窗口后，可在这里对照市场和个股表现。</div>';
+  sections.push({ id: "review", name: "复盘与归因", body: review });
+  return `<nav class="tabs" aria-label="工作台">${sections.map(p => `<a href="#${p.id}">${p.name}</a>`).join("")}</nav>
+    ${sections.map((p, i) => `<section class="slot" id="${p.id}" data-panel aria-label="${p.name}"${i ? " hidden" : ""}>${p.body}</section>`).join("")}`;
+}
+
+export function renderBoard(board: Board, generated: string, validation = false, alternate = false, status?: Status) {
+  const title = validation ? "验证记录" : "投资工作台";
+  const health = !status || validation ? "" : status.level === "error" ? "后台异常" : status.level === "attention" ? "近期有复评" : status.jobs.length ? "后台正常" : "未连接调度";
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">${THEME_HEAD}<meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>圆桌派 · ATW ${title}</title><link rel="icon" href="${FAVICON}"><style>${THEME_CSS}${style}${monitorStyle}${workspaceStyle}</style></head>
+  <body><main><header><strong>${LOGO} 圆桌派 · ATW ${title}</strong>
+  ${health ? `<a class="health ${status?.level === "error" ? "warn" : ""}" href="#monitor">● ${health}</a>` : ""}
+  ${validation ? '<a href="atw.html">我的议题</a>' : alternate ? '<a href="atw-validation.html">验证记录 ↗</a>' : ""}${THEME_SWITCH}</header>
+  <div class="line"><small class="${validation ? "warn" : "muted"}">${validation ? "验证快照 · 虚构持仓，不执行监控。" : "本地只读 · 运行 just dashboard 更新快照。"} 仅供研究，不下单。</small>
+  <small>快照 ${stamp(generated)}</small></div>
+  ${panels(board, validation, alternate, status)}
+  </main>${workspaceScript}${THEME_JS}</body></html>`;
+}
+
+export function writeBoard(root: string, snapshot?: Status) {
   const dir = join(root, "reports");
   mkdirSync(dir, { recursive: true });
-  const generated = new Date().toISOString();
   const file = join(dir, "atw.html");
   const validation = join(root, ".atw-review", "validation.sqlite");
-  const dashboard = existsSync(join(dir, "dashboard.html"));
   const hasValidation = existsSync(validation);
+  const board = readBoard(join(root, ".atw-review", "ledger.sqlite"));
+  const status = board.error ? undefined : snapshot ?? collect(new Date(), root);
+  const generated = status?.generated ?? new Date().toISOString();
   const save = (path: string, html: string) => {
     const temp = path + "." + process.pid + ".tmp";
     writeFileSync(temp, html, { mode: 0o600 });
     renameSync(temp, path);
   };
-  if (hasValidation) save(join(dir, "atw-validation.html"), renderBoard(readBoard(validation), generated, true, false, dashboard));
-  save(file, renderBoard(readBoard(join(root, ".atw-review", "ledger.sqlite")), generated, false, hasValidation, dashboard));
+  save(file, renderBoard(board, generated, false, hasValidation, status));
+  save(join(dir, "dashboard.html"), '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=atw.html"><title>ATW 投资工作台</title><a href="atw.html">打开工作台</a></html>');
+  if (hasValidation) save(join(dir, "atw-validation.html"), renderBoard(readBoard(validation), generated, true));
   return file;
 }
