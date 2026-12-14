@@ -274,3 +274,15 @@ test("optional search failures and absent SEC produce visible gaps without faili
   expect(broken.errors).toHaveLength(2);
   expect(JSON.stringify([result, broken])).not.toContain("private");
 });
+
+test("Monday session research can see Friday morning before recent unrelated titles fill the window", async () => {
+  const monday = Date.parse("2026-12-14T19:00:00Z");
+  const friday = Date.parse("2026-12-11T13:00:00Z");
+  const recent = Array.from({ length: 18 }, (_, i) => item("Nvidia CFO steps down " + i, "story" + i, monday - i * 1000));
+  const read = async () => rss(...recent, item("Nvidia CEO testifies before Congress", "earlier", friday));
+  const session = await eventFeed("NVDA", monday, read, undefined, "2026-12-11");
+  expect(session.events.map((e) => e.url)).toEqual(["https://example.org/earlier"]);
+  const regular = await eventFeed("NVDA", monday, read);
+  expect(regular.events).toHaveLength(16);
+  expect(regular.events.some((e) => e.url.endsWith("earlier"))).toBeFalse();
+});

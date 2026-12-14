@@ -1,3 +1,4 @@
+import type { SourceRecord } from "./sources";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 export type Disclosure = { date: string; title: string; url: string; detail: string; availableAt?: string };
@@ -123,6 +124,7 @@ function priority(d: Disclosure) {
 }
 
 export interface DisclosureCheck {
+  sources?: SourceRecord[];
   items: Disclosure[];
   checks: string[];
 }
@@ -173,6 +175,11 @@ export async function checkDisclosures(
 ): Promise<DisclosureCheck> {
   if (signal.aborted || !Number.isFinite(now)) return { items: [], checks: ["核查未执行，时间无效或已取消。"] };
   const checks: string[] = [];
+  const sources: SourceRecord[] = [];
+  function secStatus(status: SourceRecord["status"], detail: string) {
+    sources.push({ scope: "监管索引", provider: "SEC 直连", status, detail });
+    checks.push(detail);
+  }
   const unique = new Map<string, Disclosure>();
   const recent = (event: Disclosure) => {
     const date = Date.parse(event.date);
@@ -180,15 +187,15 @@ export async function checkDisclosures(
   };
   const sec = async () => {
     if (!agent) {
-      checks.push("SEC 申报索引直连查询未执行，未配置 SEC_USER_AGENT。");
+      secStatus("disabled", "SEC 申报索引直连查询未执行，未配置 SEC_USER_AGENT。");
       return;
     }
     if (!/^[\x20-\x7e]{1,200}$/.test(agent) || !/[^\s@]+@[^\s@]+\.[^\s@]+/.test(agent)) {
-      checks.push("SEC 申报索引直连查询未执行，联系标识格式无效。");
+      secStatus("disabled", "SEC 申报索引直连查询未执行，联系标识格式无效。");
       return;
     }
     const rows = (await filings(symbol, now, signal, read, agent)).filter(recent);
-    checks.push("SEC 申报索引已查询，近 45 天匹配 " + rows.length + " 份。");
+    secStatus(rows.length ? "used" : "empty", "SEC 申报索引已查询，近 45 天匹配 " + rows.length + " 份。");
     for (const row of rows) unique.set(row.url, row);
     const candidates = rows
       .filter((d) => /^SEC 8-K\b/.test(d.title) && /\b(?:8\.01|1\.01|1\.02|2\.01|7\.01)\b/.test(d.title))
@@ -196,7 +203,10 @@ export async function checkDisclosures(
       .slice(0, 4);
     for (const row of candidates) {
       try {
-        const html = await boundedText(await read(row.url, { signal, redirect: "error", headers: { "User-Agent": agent } }), 3_000_000);
+        const html = await boundedText(
+          await read(row.url, { signal, redirect: "error", headers: { "User-Agent": agent } }),
+          3_000_000,
+        );
         if (!/\bItem\s+(?:8\.01|1\.0[12]|2\.01|7\.01)\b/i.test(plain(html))) throw Error("form unavailable");
         const finding = dealEvidence(html);
         row.detail = "SEC 受理 " + row.availableAt + "。已读取正文。" + (finding ?? "未提取明确的并购终止措辞，仍需核对原文。");
@@ -207,7 +217,7 @@ export async function checkDisclosures(
   };
   const jobs = [
     sec().catch(() => {
-      checks.push("SEC 申报索引查询失败，无法判断是否有公告。");
+      secStatus("unavailable", "SEC 申报索引查询失败，无法判断是否有公告。");
     }),
   ];
   if (symbol === "NVDA") {
@@ -224,9 +234,26 @@ export async function checkDisclosures(
       );
   } else checks.push("该公司的新闻室尚未接入直连接口。");
   await Promise.all(jobs);
+  if (symbol === "NVDA") {
+    const count = [...unique.values()].filter((row) => row.url.startsWith(newsroom + "/")).length;
+    sources.push({
+      scope: "公司公告",
+      provider: "NVIDIA 新闻室",
+      status: count ? "used" : checks.some((c) => c.startsWith("NVIDIA")) ? "unavailable" : "empty",
+      detail: "近 45 天匹配 " + count + " 条，详见核查记录。",
+    });
+  }
   if (root) {
     try {
-      for (const item of filingNotes(root, symbol, now).filter(recent)) {
+      const notes = filingNotes(root, symbol, now).filter(recent);
+      if (notes.length)
+        sources.push({
+          scope: "公告摘录",
+          provider: "本地记录",
+          status: "used",
+          detail: notes.length + " 条历史摘录，不计为新增核验。",
+        });
+      for (const item of notes) {
         const online = unique.get(item.url);
         if (!online) unique.set(item.url, item);
         else if (!online.detail.includes("已读取正文")) online.detail += " " + item.detail;
@@ -242,6 +269,7 @@ export async function checkDisclosures(
       .slice(0, 8)
       .sort(latest),
     checks: checks.sort(),
+    sources,
   };
 }
 

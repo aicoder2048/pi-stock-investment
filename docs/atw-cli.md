@@ -130,11 +130,25 @@ Auto 研究阶段最多一次派工、五份首轮专家任务、两次质检、
 |---|---|
 | `ATW_WEB_SEARCH=deepseek` 和 `DEEPSEEK_API_KEY` | 向 DeepSeek Search 和 Fetch 发送公开的代码、报告期、公司域名、事件类别或网页地址。按请求计费，主模型不变 |
 | `ATW_WEB_FALLBACK=firecrawl` | DeepSeek 已取得公司公告但现金流表有缺项时，用本机已登录的 Firecrawl CLI 补读同一 URL，最多一次，可能消耗额度 |
-| `ATW_MASSIVE_MARKET=on` 和 `POLYGON_API_KEY` | 用 Massive 核对最近收盘日的未复权收盘价，标出当日新闻的美东时间。价格不一致时保留两者并标为冲突 |
+| `ATW_MASSIVE_MARKET=on` 和 `POLYGON_API_KEY` | 用 Massive 交叉核对标的收盘价、补查新闻。主行情不可用时尝试读取标的和 SPY 的完整备用日线 |
 
 在 Pi 输入「核对 META 财报中的现金流和融资租赁本金」。也可在终端运行 `just atw context "研究 META 财报和现金流"` 检查资料，不调用研究模型。检查 `checks` 中的检索状态和 `steps` 中的原文链接。用 `/atw:doctor` 查看配置。设置 `ATW_WEB_SEARCH=off` 和 `ATW_MASSIVE_MARKET=off` 可停用这两条通道。
 
 上述开关适用于 Pi 的 `atw_context`、联网 `context` 和 `auto`，包括 `--data-only`。本地 `context --local` 和 `plan` 不调用这些服务。检索不发送原问题或持仓。财报匹配最近取得的季末和公司域名，当前只识别部分英文 HTML 公告。事件补查检索最近 45 天内的 8-K，按股票代码、SEC 索引和正文筛选，最多采用一份。搜索未命中无法排除其他公告。不同工具读到的同一页面只算一个来源。新闻标题仅供追查，盘后消息不能解释当日收盘。
+
+### 没有 Massive 也能做研究
+
+在 Pi 里问「研究 META 的近期表现，说明价格和消息来源」。打开 `/atw:dashboard`，展开新简报中的「数据来源」。旧简报保留原记录。要单独检查取数，用 `just atw context "研究 META 近期表现"` 查看 `priceQuality` 和 `sources`。系统在本次请求中检查相应接口的访问权限，不会为了检测套餐试用全部接口。
+
+| 本次情况 | ATW 的处理 |
+|---|---|
+| 未设置付费密钥 | 优先读取本地日线，按需向 Yahoo Finance 更新。更新失败时仅使用通过校验且覆盖最近收盘日的缓存 |
+| Yahoo 和缓存未能提供有效行情，Massive 已启用 | 重新获取标的与 SPY 共 21 个交易日的未复权行情，复查末日价格和本地重叠日期。两组数据均来自 Massive 时标为单一来源。备用数据仅用于本次研究，不改写回测或正式评估的日线 |
+| 两方报价不符 | 同时保留冲突价格，暂缓判断。单项收盘价相符不能证明整段行情、新闻归因或估值正确 |
+| Massive 新闻不可用或未命中 | 联网研究可从 Google News 和 Yahoo RSS 的近期事件标题中筛选最近收盘日线索。只保留至多四条，不能用盘后标题解释当日收盘 |
+| Yahoo 缺报告期，已启用 DeepSeek | 在可识别的公司官网寻找明确写出季末和发布日期的近期财报。无法确认最新一期时保留限制，缺失估值字段不补造 |
+
+`context --local` 不会触发上述联网补查。新闻、日线与期权接口的授权相互独立。没有期权历史时仍可查看 Yahoo 提供的期权快照，无法计算的历史排名留空。
 
 ### 数据和判断的边界
 

@@ -294,7 +294,7 @@ function dataSources(m: Manager) {
   );
   if (!rows.length) return "";
   const providers = new Set(rows.filter((s) => ["used", "verified", "fallback"].includes(s.status)).map((s) => s.provider));
-  const summary = ["数据来源", [...providers].map(esc).join("、")];
+  const summary = ["数据来源", m.priceQuality ? esc(m.priceQuality) : "", [...providers].map(esc).join("、")];
   for (const [status, label] of [["fallback", "备用"], ["conflict", "冲突"], ["unavailable", "不可用"]]) {
     const count = rows.filter((s) => s.status === status).length;
     if (count) summary.push(`<span class="source-${status}">${label} ${count} 项</span>`);

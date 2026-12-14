@@ -276,3 +276,116 @@ test("valuation alone does not trigger the direct filing service on a quiet mark
   expect(calls).toBe(0);
   expect(context.steps.some((s) => s.title === "公司公告与监管披露")).toBe(false);
 });
+
+test("Yahoo outage uses a current cache, reports the failed permission and recovers public leads", async () => {
+  prices();
+  const news = {
+    source: "RSS",
+    published: "2026-03-30T20:15:00Z",
+    category: "公告",
+    key: "f",
+    title: "公告标题",
+    url: "https://example.org/news",
+  };
+  const online = await createContext(root, { question: "研究 NVDA 行情" }, now, {
+    refreshPrices: async () => {
+      throw Error("offline");
+    },
+    gatherFundamentals: async () => ({ source: "fixture" }),
+    summarize: async () => {
+      throw Error();
+    },
+    backupWindow: async () => {
+      throw Error("unexpected backup");
+    },
+    marketCheck: async () => ({
+      checks: ["新闻查询失败"],
+      conflicts: [],
+      leads: [],
+      sources: [{ scope: "新闻", provider: "Massive", status: "unavailable", detail: "HTTP 403" }],
+    }),
+    newsBackup: async () => ({ errors: [], events: [news, { ...news, published: "2026-03-31T00:01:00Z", title: "未来消息" }] }),
+  });
+  expect(online.daily).toHaveLength(20);
+  expect(online.sources).toContainEqual(expect.objectContaining({ provider: "本地日线", status: "fallback" }));
+  expect(online.sources).toContainEqual(expect.objectContaining({ provider: "Massive", detail: "HTTP 403" }));
+  expect(online.steps[0].why).toContain("盘后，不解释当日收盘");
+  expect(JSON.stringify(online)).not.toContain("未来消息");
+  expect(online.steps.some((s) => s.state === "source" && s.finding.includes(news.title))).toBeFalse();
+});
+
+test("missing prices switch only for online research, never cross-check a source with itself or overwrite files", async () => {
+  const rows = Array.from({ length: 21 }, (_, i) => {
+    const date = new Date(Date.UTC(2026, 2, 2 + i + 2 * Math.floor(i / 5))).toISOString().slice(0, 10);
+    return { date, c: 100, o: 100, h: 100, l: 100, adj: 100, v: 100 };
+  });
+  let restores = 0,
+    crossChecks = 0,
+    newsCalls = 0;
+  const services = {
+    refreshPrices: async () => {},
+    gatherFundamentals: async () => ({ source: "fixture" }),
+    summarize: async () => {
+      throw Error();
+    },
+    marketCheck: async () => {
+      crossChecks++;
+      return undefined;
+    },
+    backupWindow: async () => {
+      restores++;
+      return { stock: rows, spy: rows };
+    },
+    newsBackup: async () => {
+      newsCalls++;
+      return { errors: [], events: [] };
+    },
+  };
+  const question = "研究 NVDA 行情";
+  const local = await createContext(root, { question, local: true }, now, services);
+  expect(local.daily).toHaveLength(0);
+  expect([restores, crossChecks, newsCalls]).toEqual([0, 0, 0]);
+  const online = await createContext(root, { question }, now, services);
+  expect([restores, crossChecks, newsCalls]).toEqual([1, 0, 1]);
+  expect(online.daily).toHaveLength(20);
+  expect(online.sources).toContainEqual(expect.objectContaining({ provider: "Massive", status: "fallback" }));
+  expect(online.sources?.some((s) => s.status === "verified")).toBeFalse();
+  expect(online.priceQuality).toContain("单一行情来源");
+  expect(existsSync(join(root, "data", "NVDA.csv"))).toBeFalse();
+  mkdirSync(join(root, "data"));
+  const stored = toCsv([{ ...rows[0], c: 103 }]);
+  writeFileSync(join(root, "data", "NVDA.csv"), stored);
+  const conflict = await createContext(root, { question }, now, services);
+  expect(conflict.daily).toHaveLength(0);
+  expect(conflict.priceQuality).toContain("行情冲突");
+  expect(conflict.conflicts.join()).toContain("价格冲突");
+  expect(loadContext(root, conflict.contextId).brief.manager?.status).toBe("conflict");
+  expect(readFileSync(join(root, "data", "NVDA.csv"), "utf8")).toBe(stored);
+});
+
+test("a missing price does not hide dated public news or turn a headline into official evidence", async () => {
+  const result = await createContext(root, { question: "NVDA 国会听证" }, now, {
+    refreshPrices: async () => {},
+    gatherFundamentals: async () => ({ source: "fixture" }),
+    summarize: async () => {
+      throw Error();
+    },
+    newsBackup: async () => ({
+      errors: [],
+      events: [
+        {
+          source: "RSS",
+          published: "2026-03-30T13:00:00Z",
+          key: "a",
+          category: "听证",
+          title: "公开标题",
+          url: "https://example.org/item",
+        },
+      ],
+    }),
+  });
+  expect(result.steps[0].why).toContain("09:00 ET 盘前");
+  expect(result.steps[0].why).toContain("https://example.org/item");
+  expect(result.steps[0].state).toBe("missing");
+  expect(result.steps.some((s) => s.state === "source")).toBeFalse();
+});

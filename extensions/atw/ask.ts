@@ -1,3 +1,4 @@
+import { researchPrices, publicNews, type SourceRecord } from "./sources";
 import { watchBrief } from "./research-watch";
 import { reviewedFeedback } from "./feedback";
 import { catalog, plan } from "./skills";
@@ -16,7 +17,15 @@ import { submission } from "./inputs";
 import { Ledger } from "./ledger";
 import { readBoard, attributionReport } from "./queries";
 
-export type MarketSummary = { start: string; end: string; close: string; stock: string; benchmark: string; spread: string };
+export type MarketSummary = {
+  backup?: "Massive";
+  start: string;
+  end: string;
+  close: string;
+  stock: string;
+  benchmark: string;
+  spread: string;
+};
 type Step = {
   topic?: Topic;
   external?: import("./host").HostSource;
@@ -127,21 +136,26 @@ export async function collectResearch(
   let daily: Move[] = [];
   const localFindings = mode === "brief" ? new Map<number, string>() : undefined;
   const publicFacts: string[] = [];
+  const sources: SourceRecord[] = [];
+  const conflicts: string[] = [];
+  let refreshed: Awaited<ReturnType<ResearchServices["refreshPrices"]>> = undefined;
   const automatic = request.automatic;
   const includeExperts = mode === "brief" && !!request.experts;
   let facts: Awaited<ReturnType<typeof services.gatherFundamentals>> | undefined;
   const explicitPlan = request.plan === undefined ? undefined : submission(request.plan, root, now);
-  if (explicitPlan && (!explicitPlan.backtest || explicitPlan.symbol !== symbol)) throw new Error("回测文件须包含同一标的的明确技术规则。");
+  if (explicitPlan && (!explicitPlan.backtest || explicitPlan.symbol !== symbol))
+    throw new Error("回测文件须包含同一标的的明确技术规则。");
   if (automatic) {
     if (dataKey(symbol).source !== "yahoo") throw Error("自主研究仅支持美股日线");
     console.error("正在核对 " + symbol + " 与 SPY 日线，按需获取公开财务数据…");
     if (includeExperts) catalog();
     const needFacts = topics.some((t) => t === "earnings" || t === "valuation");
-    const [financial] = await Promise.all([
+    const [financial, refresh] = await Promise.all([
       needFacts ? services.gatherFundamentals(symbol, now, AbortSignal.timeout(16000)).catch(() => undefined) : undefined,
-      services.refreshPrices(root, symbol, now).catch(() => undefined),
+      services.refreshPrices(root, symbol, now).catch(() => [{ ticker: symbol, updated: "failed" as const }]),
     ]);
     facts = financial;
+    refreshed = refresh;
   }
   for (const topic of topics) {
     const first = steps.length;
@@ -151,7 +165,16 @@ export async function collectResearch(
           steps.push(missing("公司公告与监管披露", "本地查询不联网核对公司公告。", "使用 auto --data-only 核对已接入的公开披露。"));
         break;
       case "market": {
-        const { daily: returns, ...prices } = priceReview(root, symbol, lastClosedDate("yahoo", "America/New_York", now), automatic);
+        const { daily: returns, ...prices } = await researchPrices(
+          root,
+          symbol,
+          now,
+          !!automatic,
+          refreshed,
+          services,
+          sources,
+          conflicts,
+        );
         daily = returns ?? [];
         steps.push(prices);
         if (prices.state === "done") publicFacts.push(prices.finding);
@@ -164,6 +187,17 @@ export async function collectResearch(
         const matches = studies.filter((s) => s.kind === (earnings ? "thesis_review" : "valuation"));
         const study = matches[0];
         const collected = facts?.[topic];
+        if (automatic)
+          sources.push({
+            scope: earnings ? "财报" : "估值",
+            provider: "Yahoo Finance",
+            status: earnings && facts?.conflicts?.length ? "conflict" : collected ? "used" : "unavailable",
+            detail: collected
+              ? earnings
+                ? (facts?.quarter ?? "最近季度") + "，平台数据，需核对公司口径。"
+                : "估值情景只展示假设敏感性。"
+              : "未取得足够的可用字段。",
+          });
         if (collected && facts) {
           const source = facts.source;
           publicFacts.push(source + " · " + collected);
@@ -206,7 +240,9 @@ export async function collectResearch(
             title,
             state: "done",
             finding: `历史研究 · ${date}\n${study.summary}`,
-            why: earnings ? "依据本地已登记的披露复评，请核对报告期与后续更正。" : "增长要求随期末市盈率而变。历史情景未按今天的价格重算。",
+            why: earnings
+              ? "依据本地已登记的披露复评，请核对报告期与后续更正。"
+              : "增长要求随期末市盈率而变。历史情景未按今天的价格重算。",
           });
         }
         break;
@@ -261,12 +297,20 @@ export async function collectResearch(
   const event = topics.includes("event") || !!signals(question, steps).event;
   const earnings = topics.includes("earnings") || topics.includes("valuation");
   const checks: string[] = [];
-  const conflicts: string[] = [];
+
   if (automatic) {
     const price = steps.find((s) => s.market);
+    const onBackup = price?.market?.backup === "Massive";
     const merger = /合并|并购|收购|谈判|merger|acquisition|negotiations?/i.test(question);
     const [market, web, report] = await Promise.all([
-      price?.market && services.marketCheck?.(symbol, price.market, now, AbortSignal.timeout(8000)),
+      !onBackup &&
+        price?.market &&
+        services.marketCheck?.(symbol, price.market, now, AbortSignal.timeout(8000)).catch(() => ({
+          checks: ["Massive 核查失败。"],
+          conflicts: [],
+          leads: [],
+          sources: [{ scope: "收盘核对", provider: "Massive", status: "unavailable" as const, detail: "请求失败。" }],
+        })),
       earnings || event
         ? services.searchWeb?.(
             {
@@ -288,6 +332,7 @@ export async function collectResearch(
         : undefined,
     ]);
     if (market && price) {
+      sources.push(...(market.sources ?? []));
       checks.push(...market.checks);
       conflicts.push(...market.conflicts);
       const notes = [...market.checks, ...market.conflicts, ...market.leads];
@@ -296,7 +341,26 @@ export async function collectResearch(
         publicFacts.push(...notes);
       }
     }
-    if (web) checks.push(...web.checks);
+    if (
+      price &&
+      !onBackup &&
+      services.marketCheck &&
+      (!market || (!market.sources?.length && !market.checks.length && !market.conflicts.length))
+    ) {
+      sources.push({ scope: "收盘核对", provider: "Massive", status: "disabled", detail: "未启用或缺少密钥，未做独立收盘核对。" });
+    }
+    if (services.newsBackup && (event || price) && (!market || !market.leads.length)) {
+      const leads = await publicNews(symbol, now, services.newsBackup, sources);
+      const marketStep = price ?? steps.find((s) => s.topic === "market");
+      if (marketStep && leads.length) marketStep.why += "\n" + leads.join("\n");
+      publicFacts.push(...leads);
+    }
+    if (web) {
+      checks.push(...web.checks);
+      sources.push(...(web.sources ?? []));
+    } else if (services.searchWeb && (earnings || event)) {
+      sources.push({ scope: "网页补查", provider: "DeepSeek", status: "disabled", detail: "未启用网页搜索。" });
+    }
     if (web?.release) {
       const source = web.release;
       const finding = source.published + " · " + source.detail + " " + source.url;
@@ -304,6 +368,7 @@ export async function collectResearch(
       publicFacts.push(source.title + " · " + finding + " · " + source.impact);
     }
     if (report || web?.items.length) {
+      if (report && !Array.isArray(report) && "sources" in report && report.sources) sources.push(...report.sources);
       const title = "公司公告与监管披露";
       const direct = Array.isArray(report) ? report : (report?.items ?? []);
       const byUrl = new Map(direct.map((d) => [d.url, d]));
@@ -313,7 +378,8 @@ export async function collectResearch(
       }
       const items = [...byUrl.values()];
       const statuses = Array.isArray(report) ? [] : (report?.checks ?? []);
-      const status = web && statuses.length ? "直连接口 · " + statuses.join(" ") + " 网页补查 · " + web.checks.join(" ") : statuses.join(" ");
+      const status =
+        web && statuses.length ? "直连接口 · " + statuses.join(" ") + " 网页补查 · " + web.checks.join(" ") : statuses.join(" ");
       if (items.length) {
         const finding = items.map((item) => item.date + " · " + item.title + " · " + item.detail + " " + item.url).join("\n");
         publicFacts.push([status, finding].filter(Boolean).join("\n"));
@@ -337,6 +403,7 @@ export async function collectResearch(
       } else if (statuses.length) checks.push("直连接口 · " + statuses.join(" "));
     }
   }
+  if (automatic && sources.length) publicFacts.push(...sources.map((s) => s.scope + " · " + s.provider + " · " + s.detail));
   const feedback = mode === "context" || (automatic && includeExperts) ? reviewedFeedback(board, symbol, selected?.id, now) : [];
   const { manager, synthesis } = await manage(
     {
@@ -348,6 +415,7 @@ export async function collectResearch(
       question,
       steps,
       publicFacts,
+      sources,
       checks,
       conflicts,
       facts,

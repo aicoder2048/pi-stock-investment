@@ -7,7 +7,12 @@ const now = Date.parse("2026-12-12T03:30Z");
 const signal = new AbortController().signal;
 const key = "fake-token";
 const bar = { symbol: "META", from: market.end, close: 622.179 };
-const story = { published_utc: "2026-12-12T00:30:00Z", title: "Meta update", article_url: "https://news.example/meta", tickers: ["META"] };
+const story = {
+  published_utc: "2026-12-12T00:30:00Z",
+  title: "Meta update",
+  article_url: "https://news.example/meta",
+  tickers: ["META"],
+};
 
 function check(bars: unknown, articles: unknown) {
   return massiveMarket("META", market, now, signal, key, async (url) => {
@@ -122,4 +127,15 @@ test("summer news windows begin at 04:00 UTC, and provider errors are never quot
   expect(result.checks.join()).toContain("一致");
   expect(result.checks.join()).toContain("新闻查询失败");
   expect(JSON.stringify(result)).not.toContain(key);
+});
+
+test("permission, throttling and missing keys do not imply an empty news search", async () => {
+  for (const code of [401, 403, 429]) {
+    const result = await massiveMarket("META", market, now, signal, key, async (url) =>
+      url.includes("open-close") ? Response.json(bar) : Response.json({ error: key }, { status: code }),
+    );
+    expect(result.sources?.map((s) => s.status)).toEqual(["verified", "unavailable"]);
+    expect(result.sources?.[1].detail).toContain(String(code));
+    expect(JSON.stringify(result)).not.toContain(key);
+  }
 });

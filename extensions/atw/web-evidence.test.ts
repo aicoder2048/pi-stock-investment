@@ -58,7 +58,12 @@ test("complete release uses no fallback, mismatched quarter, wrong date and offs
   });
   expect(calls).toBe(0);
   expect(result.release?.detail).toContain("(964)");
-  for (const body of [content.replace("September", "June"), content.replace("quarter ended", "quarter compared with"), content.replace("October 21, 2026", "January 20, 2027"), "No results"]) {
+  for (const body of [
+    content.replace("September", "June"),
+    content.replace("quarter ended", "quarter compared with"),
+    content.replace("October 21, 2026", "January 20, 2027"),
+    "No results",
+  ]) {
     expect((await webEvidence(req, signal, { ...client, fetch: async () => ({ title, content: body }) })).release).toBeUndefined();
   }
 });
@@ -72,13 +77,19 @@ test("no fabricated rows when table unavailable and a failed search is explicit"
 });
 test("SEC results need matching issuer, accession and dated filing index, not a search date or a signature date", async () => {
   const page = "https://www.sec.gov/Archives/edgar/data/1318605/000162828026077532/tsla-20261207.htm";
-  const index = "Form 8-K SEC Accession No. 0001628280-26-077532 Filing Date 2026-12-07 Accepted 2026-12-07 06:45:20 Tesla CIK: 0001318605";
+  const index =
+    "Form 8-K SEC Accession No. 0001628280-26-077532 Filing Date 2026-12-07 Accepted 2026-12-07 06:45:20 Tesla CIK: 0001318605";
   const check = (doc: string, ticker = "TSLA", link = page) =>
     webEvidence({ symbol: "TSLA", now, earnings: false, event: "merger" }, signal, {
       search: async () => [{ url: link, title: "tsla-20261207" }],
       fetch: async (u) => ({
         title: "8-K",
-        content: u === link ? "Form 8-K Trading Symbol: " + ticker + " | Item 8.01. We terminated discussions regarding a potential business combination." : doc,
+        content:
+          u === link
+            ? "Form 8-K Trading Symbol: " +
+              ticker +
+              " | Item 8.01. We terminated discussions regarding a potential business combination."
+            : doc,
       }),
     });
   expect((await check(index)).items[0].detail).toContain("停止讨论");
@@ -97,13 +108,31 @@ test("SEC results need matching issuer, accession and dated filing index, not a 
 test("a prior period value or a different first column cannot fill a missing quarter", async () => {
   for (const wrong of [table.replace("(2,120)", ""), table.replace("2026 |", "2025 |"), table.replace("September", "June")]) {
     let calls = 0;
-    const result = await webEvidence(req, signal, { ...client, fetch: async () => ({ title, content: content + wrong }) }, async () => {
-      calls++;
-      return content + wrong;
-    });
+    const result = await webEvidence(
+      req,
+      signal,
+      { ...client, fetch: async () => ({ title, content: content + wrong }) },
+      async () => {
+        calls++;
+        return content + wrong;
+      },
+    );
     expect(calls).toBe(1);
     expect(result.release?.detail).not.toContain("44");
     expect(result.release?.detail).not.toContain("(964)");
     expect(result.release?.impact).toContain("仍有缺项");
   }
+});
+
+test("when the platform lacks a quarter, recover only a recent explicitly dated issuer release", async () => {
+  const recovery = { ...req, quarter: undefined };
+  const result = await webEvidence(recovery, signal, client, async () => content + table);
+  expect(result.release?.title).toContain("2026-09-30");
+  expect(result.release?.impact).toContain("尚未确认是最新一期");
+  expect(result.sources?.map((s) => s.status)).toEqual(["fallback", "fallback"]);
+  const old = await webEvidence(recovery, signal, {
+    ...client,
+    fetch: async () => ({ title, content: content.replaceAll("2026", "2025") }),
+  });
+  expect(old.release).toBeUndefined();
 });

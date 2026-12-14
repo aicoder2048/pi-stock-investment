@@ -40,6 +40,8 @@ export function hostBrief(root: string, input: unknown, now = Date.now()): Brief
     status: "data",
     headline: "仅保留研究记录，暂缓判断",
     host: { contextId: input.contextId, asOf: brief.created, stop: input.stop },
+    priceQuality: brief.manager?.priceQuality,
+    sources: brief.manager?.sources,
     checks: [...(brief.manager?.checks ?? []), "AI 提交的来源和分工已检查格式与编号，原文及实际调用仍需独立核实。"],
     gaps: [...new Set([...(brief.manager?.gaps ?? []), ...input.gaps])],
     conflicts: [...new Set([...(brief.manager?.conflicts ?? []), ...input.conflicts])],

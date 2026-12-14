@@ -47,6 +47,8 @@ test("host can choose its own analysts and investigate multiple times without lo
   const brief = hostBrief(root, draft, now);
   expect(brief.manager?.tasks.map((t) => t.round)).toEqual([1, 2, 3]);
   expect(brief.manager?.status).toBe("limited");
+  expect(brief.manager?.priceQuality).toContain("单一行情来源");
+  expect(brief.manager?.sources?.[0].provider).toBe("本地日线");
   expect(brief.steps[0].moves?.map((m) => m.day)).toEqual(["2026-03-16", "2026-03-17"]);
   const page = renderBoard({ cases: [], research: [], briefs: [brief] }, new Date(now).toISOString());
   for (const s of [

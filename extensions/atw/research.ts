@@ -13,7 +13,17 @@ export { synthesis, type Synthesis } from "./schemas";
 
 export async function refreshPrices(root: string, symbol: string, now: number) {
   const signal = AbortSignal.timeout(15000);
-  await Promise.allSettled([...new Set([symbol, "SPY"])].map((ticker) => getDaily(ticker, { root, now, signal })));
+  const tickers = [...new Set([symbol, "SPY"])];
+  return Promise.all(
+    tickers.map(async (ticker) => {
+      try {
+        const { updated } = await getDaily(ticker, { root, now, signal });
+        return { ticker, updated };
+      } catch {
+        return { ticker, updated: "failed" as const };
+      }
+    }),
+  );
 }
 
 type Steps = Brief["steps"];
@@ -112,7 +122,9 @@ function requiredRefs(steps: Steps) {
   return {
     opinions: steps.flatMap((s, i) => (s.state === "opinion" ? [i + 1] : [])),
     attribution: steps.flatMap((s, i) =>
-      s.market || s.disclosures?.length || s.external?.topic === "event" || (s.state === "opinion" && s.expert === "news") ? [i + 1] : [],
+      s.market || s.disclosures?.length || s.external?.topic === "event" || (s.state === "opinion" && s.expert === "news")
+        ? [i + 1]
+        : [],
     ),
   };
 }
@@ -194,6 +206,15 @@ export const researchServices = {
   summarize,
   inspect,
   searchWeb,
+  async backupWindow(symbol: string, cutoff: string, signal: AbortSignal) {
+    if (process.env.ATW_MASSIVE_MARKET !== "on") return;
+    const { massiveWindow } = await import("./massive-window");
+    return massiveWindow(symbol, cutoff, signal);
+  },
+  async newsBackup(symbol: string, now: number, session: string) {
+    const { eventFeed } = await import("./event-feed");
+    return eventFeed(symbol, now, fetch, undefined, session);
+  },
   async marketCheck(symbol: string, market: import("./ask").MarketSummary, now: number, signal: AbortSignal) {
     if (process.env.ATW_MASSIVE_MARKET !== "on") return;
     const { massiveMarket } = await import("./massive-market");
@@ -202,7 +223,13 @@ export const researchServices = {
   disclosures: (symbol: string, now: number, signal: AbortSignal, root: string) =>
     checkDisclosures(symbol, now, signal, undefined, undefined, root),
 };
-export type ResearchServices = Omit<typeof researchServices, "generatePlan" | "inspect" | "disclosures" | "searchWeb" | "marketCheck"> & {
+export type ResearchServices = Omit<
+  typeof researchServices,
+  "generatePlan" | "inspect" | "disclosures" | "searchWeb" | "marketCheck" | "backupWindow" | "newsBackup" | "refreshPrices"
+> & {
+  refreshPrices: (root: string, symbol: string, now: number) => Promise<Awaited<ReturnType<typeof refreshPrices>> | void>;
+  newsBackup?: typeof researchServices.newsBackup;
+  backupWindow?: typeof researchServices.backupWindow;
   searchWeb?: typeof searchWeb;
   marketCheck?: typeof researchServices.marketCheck;
   generatePlan?: typeof generatePlan;

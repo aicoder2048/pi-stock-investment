@@ -1,3 +1,4 @@
+import { priceQuality, type SourceRecord } from "./sources";
 import { chooseTeam, type ResearchPlan } from "./planner";
 import { plan, skill, type Job } from "./skills";
 import type { Feedback } from "./feedback";
@@ -11,6 +12,8 @@ export type ManagerReport = {
   planning?: Pick<ResearchPlan, "source" | "reason">;
   status: "limited" | "conflict" | "ready" | "data";
   headline: string;
+  priceQuality?: string;
+  sources?: SourceRecord[];
   checks: string[];
   gaps: string[];
   conflicts: string[];
@@ -32,6 +35,7 @@ type Assignment = {
   facts?: Awaited<ReturnType<ResearchServices["gatherFundamentals"]>>;
   steps: Brief["steps"];
   publicFacts: string[];
+  sources?: SourceRecord[];
   checks?: string[];
   conflicts?: string[];
 };
@@ -66,7 +70,11 @@ function conclude({ steps, topics, facts, question }: Assignment, report: Manage
     return finish(report, { ...synthesis, answer: { text: "本季自由现金流尚未核实，暂不能用它判断盈利质量。", refs } });
   }
   const targets = topics.length > 1 ? topics.filter((t) => t !== "market") : topics;
-  const blocked = steps.filter((s) => s.state === "missing" && s.topic && targets.includes(s.topic));
+  const citedRelease = synthesis.answer.refs.some((n) => steps[n - 1].external?.topic === "earnings");
+  const quarterOnly = citedRelease && !facts?.earnings && !/自由现金流|free cash flow|\bFCF\b/i.test(question);
+  const blocked = steps.filter(
+    (s) => s.state === "missing" && s.topic && targets.includes(s.topic) && !(quarterOnly && s.topic === "earnings"),
+  );
   const supports = synthesis.answer.refs.some((n) => {
     const s = steps[n - 1];
     return s.topic && targets.includes(s.topic) && (s.state === "done" || s.state === "source");
@@ -103,6 +111,8 @@ export async function manage(
   const report: ManagerReport = {
     status: "data",
     headline: "仅整理公开数据与本地记录，未作投资判断",
+    sources: input.sources,
+    priceQuality: input.sources?.length ? priceQuality(input.sources) : undefined,
     checks: [...(facts?.checks ?? []), ...(input.checks ?? [])],
     conflicts: [...(facts?.conflicts ?? []), ...(input.conflicts ?? [])],
     gaps: [...(facts?.gaps ?? [])],
@@ -246,7 +256,8 @@ export async function manage(
   const failed = jobs.find((_, i) => steps[report.tasks[i].ref - 1].state === "missing");
   let follow: Pick<Issue, "expert" | "text" | "refs"> | undefined = ai ? issues[0] : critical;
   const financialCheck = facts?.conflicts?.[0] ?? facts?.gaps?.[0];
-  if (financialCheck && (!follow || (!ai && facts?.conflicts?.length))) follow = { expert: "fundamental", text: financialCheck, refs: [] };
+  if (financialCheck && (!follow || (!ai && facts?.conflicts?.length)))
+    follow = { expert: "fundamental", text: financialCheck, refs: [] };
   if (!retryUsed && follow) {
     const budget = ai ? 2 : 1;
     for (let i = 0; i < budget && follow; i++) {
@@ -276,7 +287,9 @@ export async function manage(
   console.error("投资经理正在比较解释、权衡各份报告并核对引用…");
   try {
     recordSkill("portfolio-manager");
-    const synthesis = await services.summarize(root, question, steps, undefined, [...report.conflicts, ...report.gaps], pastChecks);
+    const limits = [...report.conflicts, ...report.gaps];
+    if (report.priceQuality) limits.push(report.priceQuality + "。行情核对范围不延伸到估值或涨跌归因。");
+    const synthesis = await services.summarize(root, question, steps, undefined, limits, pastChecks);
     return conclude(input, report, synthesis, critical);
   } catch (error) {
     if (error instanceof ReportError) report.checks.push("汇总 · " + error.message);

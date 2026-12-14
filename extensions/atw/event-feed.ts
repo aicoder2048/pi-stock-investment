@@ -1,3 +1,4 @@
+import { localParts } from "../market-data";
 import { createHash } from "node:crypto";
 import { COMMON_NAMES, parseRss, type Headline } from "../news";
 import { boundedText, type Reader } from "./disclosures";
@@ -24,7 +25,10 @@ const aliases: Record<string, string[]> = {
   GOOGL: ["Alphabet"],
 };
 const topics: [string, RegExp][] = [
-  ["并购进展", /\b(?:terminat(?:es?|ed)|end(?:s|ed)?|call(?:s|ed)? off|discontinue[sd]?)\b.{0,50}\b(?:merger|acquisition|business combination)\b|\b(?:merger|acquisition) (?:talks|negotiations|discussions|agreement) (?:end|collapse|break down|terminated)\b/i],
+  [
+    "并购进展",
+    /\b(?:terminat(?:es?|ed)|end(?:s|ed)?|call(?:s|ed)? off|discontinue[sd]?)\b.{0,50}\b(?:merger|acquisition|business combination)\b|\b(?:merger|acquisition) (?:talks|negotiations|discussions|agreement) (?:end|collapse|break down|terminated)\b/i,
+  ],
   [
     "听证与作证",
     /\b(?:testif(?:y|ies|ied|ying)|testimony|(?:congressional|senate|house|committee|congress|regulatory) hearings?|appears? before (?:the )?(?:congress|senate|house))\b/i,
@@ -80,6 +84,7 @@ export async function eventFeed(
   now: number,
   reader?: Reader,
   official = reader === undefined ? { secAgent: process.env.SEC_USER_AGENT ?? "" } : undefined,
+  session?: string,
 ): Promise<{ events: MarketEvent[]; errors: string[] }> {
   if (!/^[A-Z][A-Z0-9]*(?:[.-][A-Z])?$/.test(symbol) || symbol.length > 12 || !Number.isFinite(now))
     return { events: [], errors: ["股票代码或检查时间无效"] };
@@ -88,7 +93,7 @@ export async function eventFeed(
   const names = [...(aliases[ticker] ?? []), COMMON_NAMES[ticker]].filter(Boolean);
   const matches = subject(symbol, names);
   const query = [ticker, ...names].map((s) => '"' + s + '"').join(" OR ");
-  const q = `(${query}) (testimony OR testifies OR hearing OR CEO OR CFO OR investigation OR export OR earnings OR guidance) when:3d`;
+  const q = `(${query}) (testimony OR testifies OR hearing OR CEO OR CFO OR investigation OR export OR earnings OR guidance) ${session ? "when:7d" : "when:3d"}`;
   const feeds = [
     ["Google News", `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-US&gl=US&ceid=US:en`],
     ["Yahoo Finance", `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${ticker}&region=US&lang=en-US`],
@@ -96,7 +101,9 @@ export async function eventFeed(
   const signal = AbortSignal.timeout(8_000);
   const results = await Promise.allSettled(
     feeds.map(async ([, url]) =>
-      headlines(await read(url, { signal, redirect: "error", headers: { "User-Agent": "Mozilla/5.0 (Macintosh) pi-news-extension" } })),
+      headlines(
+        await read(url, { signal, redirect: "error", headers: { "User-Agent": "Mozilla/5.0 (Macintosh) pi-news-extension" } }),
+      ),
     ),
   );
   const errors: string[] = [];
@@ -111,7 +118,8 @@ export async function eventFeed(
     for (const item of result.value) {
       const age = now - item.date.getTime();
       const title = plain(item.title);
-      if (age < 0 || age > 72 * 3600000 || title.length > 260 || speculative.test(title)) continue;
+      if (age < 0 || !Number.isFinite(age) || title.length > 260 || speculative.test(title)) continue;
+      if (session ? localParts(item.date.getTime(), "America/New_York").date !== session : age > 72 * 3600000) continue;
       const clauses = title.split(/[;,]|\s(?:as|while|after|amid|versus|vs\.?)\s/i);
       const topic = topics.find(([, pattern]) => clauses.some((c) => matches(c) && pattern.test(c)));
       const url = articleUrl(item.link);
@@ -139,5 +147,8 @@ export async function eventFeed(
     }
   }
   if (official) await addEvidence(symbol, now, events, errors, read, official.secAgent, matches, names[0]);
-  return { events: [...events.values()].sort((a, b) => b.published.localeCompare(a.published)).slice(0, 16), errors };
+  return {
+    events: [...events.values()].sort((a, b) => b.published.localeCompare(a.published)).slice(0, session ? events.size : 16),
+    errors,
+  };
 }

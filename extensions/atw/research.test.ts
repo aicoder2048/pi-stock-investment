@@ -353,3 +353,47 @@ test("if inspection times out, withhold the PM verdict and label price explanati
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("an issuer quarter supports a conditional earnings answer during a Yahoo outage only with the right citation", async () => {
+  const root = mkdtempSync(join(tmpdir(), "research-"));
+  try {
+    for (const [question, cite, supported] of [
+      ["NVDA 财报", true, true],
+      ["NVDA 财报", false, false],
+      ["NVDA 财报及估值", true, false],
+      ["NVDA 财报和自由现金流", true, false],
+    ] as const) {
+      const brief = await ask(
+        root,
+        { question, automatic: true, experts: true },
+        now,
+        async (tasks) => tasks.map((task) => ({ task, toolCalls: [], report: "仅讨论已披露季度。", result: reply({}) })),
+        {
+          refreshPrices: async () => {},
+          gatherFundamentals: async () => ({ source: "Yahoo", gaps: ["待检查最新报告期"] }),
+          searchWeb: async () => ({
+            items: [],
+            checks: ["已查原文"],
+            release: {
+              topic: "earnings",
+              published: "2026-04-20",
+              url: "https://nvidianews.nvidia.com/results",
+              title: "季报",
+              impact: "未确认最新一期",
+              detail: "本季收入增长。",
+            },
+          }),
+          inspect: async () => [],
+          summarize: async (_root, _question, steps) => ({
+            ...answer,
+            answer: { text: "仅该季度有增长。", refs: [cite ? steps.findIndex((s) => !!s.external) + 1 : 1] },
+          }),
+        },
+      );
+      expect(brief.manager?.status).toBe("limited");
+      expect(brief.synthesis?.answer.text === "仅该季度有增长。").toBe(supported);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

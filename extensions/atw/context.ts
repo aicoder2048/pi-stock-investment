@@ -58,6 +58,8 @@ export async function createContext(root: string, request: Request, now = Date.n
     created,
     steps,
     daily,
+    priceQuality: manager!.priceQuality,
+    sources: manager!.sources,
     checks: manager!.checks,
     gaps: manager!.gaps,
     conflicts: manager!.conflicts,
