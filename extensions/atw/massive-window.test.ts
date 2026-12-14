@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { massiveWindow } from "./massive-window";
+import { massiveHistory, massiveWindow, tradingSessions } from "./massive-window";
 import type { Reader } from "./disclosures";
 
 const cutoff = "2026-12-11";
@@ -100,4 +100,55 @@ test("SPY as the target only requires one series and an aborted request cannot r
   const cancelled = await massiveWindow("SPY", cutoff, AbortSignal.abort(Error(key)), key, read);
   expect(cancelled).toHaveProperty("error");
   expect(JSON.stringify(cancelled)).not.toContain(key);
+});
+
+test("backtest sessions end on the cutoff, span holidays, and are bounded before making a request", async () => {
+  expect(tradingSessions(cutoff, 21)).toEqual(sessions);
+  expect(tradingSessions(cutoff, 1)).toEqual([cutoff]);
+  expect(tradingSessions(cutoff, 5000)).toHaveLength(5000);
+  const invalid: [string, number][] = [
+    [cutoff, 0], [cutoff, 1.5], [cutoff, NaN], [cutoff, 5001], ["2026-12-12", 1], ["2026-02-30", 1], ["2026-11-26", 1],
+  ];
+  let calls = 0;
+  const read = async () => { calls++; throw Error(key); };
+  for (const [day, count] of invalid) {
+    expect(() => tradingSessions(day, count)).toThrow();
+    expect(await massiveHistory("MSFT", day, count, signal, key, read)).toHaveProperty("error");
+  }
+  expect(await massiveHistory("MSFT", cutoff, 2, signal, "", read)).toHaveProperty("error");
+  expect(await massiveHistory("../MSFT", cutoff, 2, signal, key, read)).toHaveProperty("error");
+  expect(calls).toBe(0);
+});
+
+test("backtest history returns exact OHLCV for the single requested symbol with a dated close check", async () => {
+  const read = fixture(undefined, { close: 320 });
+  const requests: string[] = [];
+  const result = await massiveHistory("BRK-B", cutoff, 2, signal, key, async (url, init) => {
+    requests.push(url);
+    if (url.includes("open-close")) return read(url, init);
+    const body = feed("BRK.B");
+    return Response.json({ ...body, resultsCount: 2, results: body.results.slice(-2).map((row, i) => ({ ...row, v: i * 42 })) });
+  });
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toContain("/BRK.B/range/1/day/2026-12-10/2026-12-11?adjusted=false");
+  expect(requests[1]).toContain("/open-close/BRK.B/2026-12-11?adjusted=false");
+  expect(result).toEqual({ rows: [
+    { date: "2026-12-10", o: 319, h: 320, l: 318, c: 319, v: 0 },
+    { date: "2026-12-11", o: 320, h: 321, l: 319, c: 320, v: 42 },
+  ] });
+});
+
+test("history requires finite nonnegative volume, rejects truncation and final price conflicts", async () => {
+  for (const v of [undefined, null, "9", -1, NaN]) {
+    const invalid = fixture((b) => b.results.forEach(row => Object.assign(row, { v })));
+    expect(await massiveHistory("SPY", cutoff, 21, signal, key, invalid)).toHaveProperty("error");
+  }
+  const withVolume = (b: ReturnType<typeof feed>) => b.results.forEach(row => Object.assign(row, { v: 42 }));
+  const wrongClose = fixture(withVolume, {close: 610});
+  expect(await massiveHistory("SPY", cutoff, 21, signal, key, wrongClose)).toHaveProperty("error");
+  expect(await massiveHistory("SPY", cutoff, 22, signal, key, fixture(withVolume))).toHaveProperty("error");
+  const oversized = async () => new Response(" ".repeat(3000000) + key);
+  const failed = await massiveHistory("SPY", cutoff, 21, signal, key, oversized);
+  expect(failed).toHaveProperty("error");
+  expect(JSON.stringify(failed)).not.toContain(key);
 });
