@@ -20,7 +20,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { registerAtwCommand } from "./lib/atw-command";
+import { completeArgs, registerAtwCommand } from "./lib/atw-command";
 import { finalAnswer } from "./voice";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -170,7 +170,7 @@ export default function reportExtension(pi: ExtensionAPI) {
 
   registerAtwCommand(pi, "report", {
     description: "投委会决议自动存为 PDF：/atw:report on | off | status",
-    getArgumentCompletions: (prefix: string) => ["on", "off", "status"].filter((x) => x.startsWith(prefix)).map((x) => ({ value: x, label: x })),
+    getArgumentCompletions: completeArgs(["on", "off", "status"]),
     handler: async (args, ctx) => {
       const cmd = (args ?? "").trim() || "status";
       if (cmd === "on") enabled = true;

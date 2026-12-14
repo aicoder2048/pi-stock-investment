@@ -46,7 +46,7 @@ test("/atw:guide documents every public command loaded by the portfolio manager"
     const { default: register } = await import(`../${file}`);
     await register({
       registerCommand(name: string) {
-        if (!name.startsWith("atw:")) commands.push(name);
+        if (name.startsWith("atw:")) commands.push(name);
       },
       registerTool() {},
       registerEntryRenderer() {},

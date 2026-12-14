@@ -18,7 +18,7 @@ import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { registerAtwCommand } from "./lib/atw-command";
+import { completeArgs, registerAtwCommand } from "./lib/atw-command";
 
 // ============================================================================
 // Symbols
@@ -281,8 +281,7 @@ export default function tickerExtension(pi: ExtensionAPI) {
 
   registerAtwCommand(pi, "ticker", {
     description: "行情条：/atw:ticker on | off | status | add 代码… | remove 代码…",
-    getArgumentCompletions: (prefix: string) =>
-      ["on", "off", "status", "add ", "remove "].filter((x) => x.startsWith(prefix)).map((x) => ({ value: x, label: x.trim() })),
+    getArgumentCompletions: completeArgs(["on", "off", "status", "add ", "remove "]),
     handler: async (args, ctx) => {
       const [cmd = "status", ...rest] = (args ?? "").trim().split(/\s+/);
       const save = () => {

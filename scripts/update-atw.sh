@@ -20,7 +20,7 @@ roots=$(git ls-tree --name-only "$target")
 while IFS= read -r path; do
   case "$path" in
     .env.example) ;;
-    .env|.env.*|.atw-review|portfolio.json|ticker.json|data|reports|journal|committee-logs|logs)
+    .env|.env.*|.atw-ui.json|.atw-review|portfolio.json|ticker.json|data|reports|journal|committee-logs|logs)
       echo "版本包含本地配置或运行数据 ${path}，已停止。" >&2
       exit 1 ;;
   esac

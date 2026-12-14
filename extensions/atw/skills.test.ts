@@ -269,3 +269,44 @@ test("same-case reviewed attribution reaches inspection and PM only, and is with
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Codex namespaces only the project's skill directories under atw", () => {
+  const market = JSON.parse(readFileSync(join(project, ".agents/plugins/marketplace.json"), "utf8"));
+  expect(market.plugins[0].name).toBe("atw");
+  expect(market.plugins[0].source).toEqual({ source: "local", path: "./skills" });
+  const manifest = JSON.parse(readFileSync(join(project, "skills/.codex-plugin/plugin.json"), "utf8"));
+  expect(manifest.name).toBe("atw");
+  const names = [...catalog().map((s) => s.name), "finance-report-pdf"];
+  expect(manifest.skills.sort()).toEqual(names.map((name) => "./" + name).sort());
+});
+
+test("Pi exposes only research skills under /atw: and keeps empty requests local", async () => {
+  const { registerResearch } = await import("../atw-pi");
+  const messages: string[] = [];
+  const commands = new Map<string, any>();
+  registerResearch({
+    registerCommand(name: string, cmd: any) { commands.set(name, cmd); },
+    registerTool() {},
+    on() {},
+    sendUserMessage(text: string) { messages.push(text); },
+  } as any, project);
+  const tips: string[] = [];
+  const ctx = { ui: { notify(text: string) { tips.push(text); } } };
+  for (const { name } of catalog()) {
+    const key = "atw:" + name;
+    if (["strategy-validation", "risk-management", "red-team"].includes(name)) {
+      expect(commands.has(key)).toBeFalse();
+      continue;
+    }
+    expect(commands.has(key), key).toBeTrue();
+    const { handler } = commands.get(key);
+    await handler("  ", ctx);
+    expect(tips.at(-1)).toContain("/" + key);
+    const count = messages.length;
+    await handler("研究 XYZ 异动", ctx);
+    expect(messages).toHaveLength(count + 1);
+    expect(messages.at(-1)).toContain(key);
+    expect(messages.at(-1)).toContain("研究 XYZ 异动");
+  }
+  expect(messages).toHaveLength(8);
+});

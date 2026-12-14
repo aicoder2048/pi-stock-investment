@@ -288,7 +288,7 @@ function managerPlan(m: Manager, link: (n: number) => string) {
     ${m.tasks.map((t) => `<div><b>${t.round === 1 ? "首轮" : "补查" + (m.host ? " " + (t.round - 1) : "")} · ${esc(t.role)} ${link(t.ref)}</b><div>${expandable(t.purpose, esc(t.purpose))}</div></div>`).join("")}
     ${m.host ? `<div><b>结束原因</b><span>${esc(m.host.stop)}</span></div><div><b>资料快照</b><span>${stamp(m.host.asOf)} · ${esc(m.host.contextId.slice(0, 12))}</span></div>` : ""}
     ${m.checks.length ? `<div><b>核查记录</b><span>${m.checks.map(esc).join("<br>")}</span></div>` : ""}
-    ${m.skills?.length ? `<div><b>${m.host ? "交付时的技能版本" : "本次技能版本"}</b><small>${m.skills.map((s) => esc(s.name) + " · " + esc(s.digest.slice(0, 10))).join("　")}</small></div>` : ""}
+    ${m.skills?.length ? `<div><b>${m.host ? "交付时的技能版本" : "本次技能版本"}</b><small>${m.skills.map((s) => "atw:" + esc(s.name) + " · " + esc(s.digest.slice(0, 10))).join("　")}</small></div>` : ""}
   </details>`;
 }
 

@@ -1,11 +1,12 @@
 import { researchExperts } from "./atw/schemas";
-import type { ExtensionAPI, ExtensionContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { isDeepStrictEqual } from "node:util";
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { completeArgs, registerAtwCommand } from "./lib/atw-command";
 import { defaultLayout, layouts, readLayout, saveLayout, type GridLayout } from "./committee-layout";
 import { boardSummary, briefTitle, isActive, renderBoard, seconds, phaseLabel, rosterText, type CommitteePhase, type MemberState } from "./committee-board";
 
@@ -416,7 +417,7 @@ export function initialMembers(): MemberState[] {
   const blank = { status: "idle" as const, toolCount: 0, activity: "", task: "", runs: 0 };
   return [
     { id: "chair", name: CHAIR.name, role: "主持", covers: CHAIR.covers, ...blank },
-    ...EXPERT_IDS.map((id) => ({ id, name: EXPERTS[id].name, role: "专家" as const, covers: EXPERTS[id].covers.split("：")[0].split("；")[0], ...blank })),
+    ...EXPERT_IDS.map((id) => ({ id, name: EXPERTS[id].name, role: "专家" as const, covers: EXPERTS[id].covers.split(/[（：；]/)[0], ...blank })),
   ];
 }
 
@@ -538,21 +539,18 @@ export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (ses
     refresh();
   });
 
-  type Command = Omit<RegisteredCommand, "name" | "sourceInfo">;
-  const experts: Command = {
+  registerAtwCommand(pi, "experts", {
     description: "查看 ATW 研究分工、实际出场次数与送审条件",
     handler: async (_args, ctx) => {
       const key = ctx.sessionManager.getSessionId();
       ctx.ui.notify(rosterText(team(key), getPhase(key)), "info");
     },
-  };
+  });
   const usage = "/atw:experts-grid <1-4 | active | off> · 全员列数 | 仅工作中 | 隐藏";
-  const label = (value: GridLayout) => typeof value === "number" ? `${value} 列` : value;
-  const grid: Command = {
+  const label = (value: string | GridLayout) => value === "off" || value === "active" ? value : `${value} 列`;
+  registerAtwCommand(pi, "experts-grid", {
     description: usage,
-    getArgumentCompletions: prefix => layouts
-      .filter(value => String(value).startsWith(prefix))
-      .map(value => ({ value: String(value), label: label(value) })),
+    getArgumentCompletions: completeArgs(layouts.map(String), label),
     handler: async (args, ctx) => {
       const arg = args.trim();
       if (!arg) return ctx.ui.notify(`专家看板当前为 ${label(layout)}\n${usage}`, "info");
@@ -567,11 +565,7 @@ export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (ses
       }
       ctx.ui.notify(`专家看板改为 ${label(choice)}`, "info");
     },
-  };
-  pi.registerCommand("atw:experts", experts);
-  pi.registerCommand("atw:experts-grid", grid);
-  pi.registerCommand("experts", experts);
-  pi.registerCommand("experts-grid", grid);
+  });
 
   const roster = available.map((id) => `- ${id}：${EXPERTS[id].name} —— ${EXPERTS[id].covers}`).join("\n");
   pi.registerTool({

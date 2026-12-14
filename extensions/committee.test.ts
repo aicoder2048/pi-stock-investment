@@ -340,6 +340,7 @@ describe("Pi expert grid", () => {
     const args = ["1", "2", "3", "4", "active", "off"];
     expect(complete("").map((x: any) => x.value)).toEqual(args);
     expect(complete("a")).toMatchObject([{ value: "active" }]);
+    for (const arg of args) expect(complete(arg)).toEqual([]);
     expect((await grid.run("")).text).toMatch(/2 列.*active.*off/s);
     for (const bad of ["0", "5", "3x", "2.5", "4 extra", "00", "OFF"]) expect((await grid.run(bad)).level).toBe("error");
     expect(readdirSync(grid.root)).toEqual([]);

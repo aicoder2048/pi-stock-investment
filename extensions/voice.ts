@@ -20,7 +20,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { registerAtwCommand } from "./lib/atw-command";
+import { completeArgs, registerAtwCommand } from "./lib/atw-command";
 
 export const DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural";
 const MAX_CHARS = 350;
@@ -167,7 +167,7 @@ export default function voiceExtension(pi: ExtensionAPI) {
 
   registerAtwCommand(pi, "voice", {
     description: "语音播报：/atw:voice on（只播决议）| all（每个答复）| off | status",
-    getArgumentCompletions: (prefix: string) => ["on", "all", "off", "status"].filter((x) => x.startsWith(prefix)).map((x) => ({ value: x, label: x })),
+    getArgumentCompletions: completeArgs(["on", "all", "off", "status"]),
     handler: async (args, ctx) => {
       const cmd = (args ?? "").trim() || "status";
       if (cmd === "on") mode = "decision";

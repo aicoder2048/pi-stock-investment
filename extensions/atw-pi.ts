@@ -3,8 +3,9 @@ import { Type } from "typebox";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { hostSchema } from "./atw/schemas";
-import { registerCommittee, runProcess } from "./committee";
+import { hostSchema, researchExperts } from "./atw/schemas";
+import { registerAtwCommand } from "./lib/atw-command";
+import { EXPERTS, registerCommittee, runProcess } from "./committee";
 import type { CommitteePhase } from "./committee-board";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
@@ -16,7 +17,36 @@ export default function atwPi(pi: ExtensionAPI) {
   registerResearch(pi, project);
 }
 
+function registerResearchSkills(pi: ExtensionAPI) {
+  const skills = [
+    { recipe: "trader-mode", name: "主持单股研究", focus: "按问题和证据组织研究。" },
+    { recipe: "research-manager", name: "研究经理", focus: "按 atw_context 的 research 方法检查证据缺口和补查顺序。" },
+    { recipe: "portfolio-manager", name: "投资组合经理", focus: "按 atw_context 的 portfolio 研究方法权衡证据和分歧。" },
+    ...researchExperts.map((id) => ({
+      ...EXPERTS[id],
+      focus: `优先请 ${id} 专家按其专业方法核查。仅在允许外部研究时使用 convene_committee。`,
+    })),
+  ];
+  for (const { recipe, name, focus } of skills) {
+    const command = "atw:" + recipe;
+    pi.registerCommand(command, {
+      description: `${name} · 输入研究问题，可能调用付费模型`,
+      handler: async (args, ctx) => {
+        if (!args.trim()) {
+          ctx.ui.notify(`${name} · 用法：/${command} 研究 NVDA 最近两周的异动`, "info");
+          return;
+        }
+        pi.sendUserMessage(`使用 ${command}。在当前 ATW 会话中，${focus}只做研究，不送审。\n\n${args.trim()}`, {
+          deliverAs: "followUp",
+          expandPromptTemplates: false,
+        });
+      },
+    });
+  }
+}
+
 export function registerResearch(pi: ExtensionAPI, root: string) {
+  registerResearchSkills(pi);
   const contexts = new Map<string, string>();
   const phases = new Map<string, CommitteePhase>();
   const refresh = registerCommittee(pi, root, (key) => phases.get(key) ?? { stage: "research" });
@@ -78,21 +108,21 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
       if (phases.get(key) !== checking) throw Error("本会话的研究资料已改变，请重新核查。");
       if (result.saved && result.hasClose && result.answer && result.status !== "conflict") {
         update(key, { stage: "ready", symbol: result.symbol, id: result.briefId });
-        result.reviewCommand = "/atw-review " + result.symbol;
+        result.reviewCommand = "/atw:review " + result.symbol;
       } else {
         update(key, { stage: "blocked", symbol: result.symbol });
       }
       return receipt(JSON.stringify(result));
     },
   });
-  pi.registerCommand("atw-review", {
-    description: "正式评估本会话刚交付的简报。用 /atw-review NVDA，可加 --follow 设定第 5、20 个交易日复评。会调用模型。",
+  registerAtwCommand(pi, "review", {
+    description: "正式评估本会话刚交付的简报。用 /atw:review NVDA，可加 --follow 设定第 5、20 个交易日复评。会调用模型。",
     handler: async (args, ctx) => {
       const [symbol, flag, ...extra] = args.trim().split(/\s+/);
       const key = ctx.sessionManager.getSessionId();
       const brief = phases.get(key);
       if (brief?.stage !== "ready" || symbol.toUpperCase() !== brief.symbol || extra.length || (flag && flag !== "--follow")) {
-        ctx.ui.notify("请先在本会话交付对应股票的简报，再用 /atw-review 股票代码 [--follow]。", "error");
+        ctx.ui.notify("请先在本会话交付对应股票的简报，再用 /atw:review 股票代码 [--follow]。", "error");
         return;
       }
       const pending = { stage: "assessing", symbol: brief.symbol } as const;
@@ -109,5 +139,5 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
         result.ok ? "info" : "error",
       );
     },
-  });
+  }, "atw-review");
 }

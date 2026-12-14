@@ -7,7 +7,7 @@ AI 研究经理按问题和证据选择专家，投资经理解释取舍。Skill
 ## 从研究到复评
 
 1. 运行 `just atw pi`（同 `just pi-pm`），直接问「研究 NVDA 最近两周的异动，核查听证记录，区分经营变化、市场和资金情绪的影响」。
-2. 查看判断、来源和未解问题。要把本次简报送审，在同一会话输入 `/atw-review NVDA --follow`。研究和评估会调用模型，可能计费。没有有效组合时只提供研究判断。
+2. 查看判断、来源和未解问题。要把本次简报送审，在同一会话输入 `/atw:review NVDA --follow`。研究和评估会调用模型，可能计费。没有有效组合时只提供研究判断。
 3. 用 `just atw dashboard --open` 查分工、证据和决议。用 `just atw after-close` 预览盘后复评和评分。手动执行时需显式开启保存和模型调用。
 
 [统一工作流图](atw-workflows.html) · [PDF](atw-workflows.pdf) · [命令和监控迁移](atw-cli.md)
@@ -65,7 +65,7 @@ just atw pi
 
 > 请研究 NVDA 最近两周的波动，区分市场、消息和经营变化的影响。
 
-交付后先看简报。需要进一步评估时，在同一会话输入 `/atw-review NVDA`。进入界面后随时输入 `/guide` 可以查看说明。
+交付后先看简报。需要进一步评估时，在同一会话输入 `/atw:review NVDA`。进入界面后随时输入 `/atw:guide` 可以查看说明。
 
 # 投委会怎么工作
 
@@ -113,21 +113,24 @@ just pi-pm deepseek       # DeepSeek：按量付费
 | 估值 | MSFT 当前估值隐含多高的盈利增长？ |
 | 反证 | 除了行业整体走弱，还有什么证据支持公司自身风险？ |
 
-简报交付后可以追问。追问本身不会产生新决议。需要评估新判断时，请在交付后输入 `/atw-review 股票代码`。
+简报交付后可以追问。追问本身不会产生新决议。需要评估新判断时，请在交付后输入 `/atw:review 股票代码`。
 
 ## 界面里的命令
 
 | 命令 | 作用 |
 |---|---|
-| `/guide`、`/doctor` | 查看说明、检查环境 |
-| `/experts`、`/experts-grid 2` | 查看阶段、团队分工和出场记录，调整看板列数 |
-| `/ticker add META AMZN`、`/ticker remove TSLA` | 管理自选（底部行情条） |
-| `/ticker status`、`/ticker off`、`/ticker on` | 查看报价、关闭或打开行情条 |
-| `/voice on`、`/voice all`、`/voice off` | 只播决议、每个答复都播、关闭 |
-| `/atw-review` | 输入 `/atw-review NVDA` 评估本会话刚交付的简报。加 `--follow` 预约决议后的复评 |
-| `/data status`、`/data update` | 查看或更新市场数据库 |
+| `/atw:guide`、`/atw:doctor` | 查看说明、检查环境 |
+| `/atw:trader-mode 研究 NVDA` | 委托研究，也可直接提问。输入 `/atw:` 查看补全 |
+| `/atw:experts` | 查看阶段、分工和出场记录 |
+| `/atw:experts-grid 2` | 常驻全员看板，默认两列，可选 1 到 4 列 |
+| `/atw:experts-grid active`、`/atw:experts-grid off` | 仅看工作中的专家、隐藏网格。重启后沿用 |
+| `/atw:ticker add META AMZN`、`/atw:ticker remove TSLA` | 管理自选（底部行情条） |
+| `/atw:ticker status`、`/atw:ticker off`、`/atw:ticker on` | 查看报价、关闭或打开行情条 |
+| `/atw:voice on`、`/atw:voice all`、`/atw:voice off` | 只播决议、每个答复都播、关闭 |
+| `/atw:review` | 输入 `/atw:review NVDA` 评估本会话刚交付的简报。加 `--follow` 预约决议后的复评 |
+| `/atw:data status`、`/atw:data update` | 查看或更新市场数据库 |
 
-命令打错时（比如把 `/ticker` 打成 `/ticket`），界面会提示最接近的命令，这句话不会发给投委会。
+命令打错时（比如把 `/atw:ticker` 打成 `/atw:ticket`），界面会提示最接近的命令，这句话不会发给投委会。
 
 ## 自动发生的事
 
@@ -229,7 +232,7 @@ just dashboard                # 定时任务与当前监控
 | 位置 | 内容 | 谁维护 |
 |---|---|---|
 | `.env` | API key 和可选设置 | 你（从 `.env.example` 复制） |
-| `ticker.json` | 自选股 | 系统（用 `/ticker` 管理） |
+| `ticker.json` | 自选股 | 系统（用 `/atw:ticker` 管理） |
 | `portfolio.json` | 账户规模和持仓，格式见 `portfolio.example.json`；没有时仅交付研究判断 | 你（可选） |
 | `data/` | 日线和期权历史 | 系统 |
 | `reports/` | 决议 PDF 和每日简报；盘中紧急复查的报告在 `reports/intraday/` | 系统 |

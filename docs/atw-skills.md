@@ -2,14 +2,23 @@
 
 ## 在 Pi 委托研究
 
-在终端运行 `just atw pi` 或 `just pi-pm`，直接问「研究 NVDA 最近两周的事件」。Pi 加载 trader-mode，调用 ATW 取资料、派研究专家、校验和保存简报。你可在交付后输入 `/atw-review NVDA --follow` 送审并预约复评。见[统一流程图](atw-workflows.html)。
+在终端运行 `just atw pi` 或 `just pi-pm`，直接问「研究 NVDA 最近两周的事件」。Pi 加载 atw:trader-mode，调用 ATW 取资料、派研究专家、校验和保存简报。你可在交付后输入 `/atw:review NVDA --follow` 送审并预约复评。见[统一流程图](atw-workflows.html)。
+
+在 Pi 输入 `/atw:` 查看命令和研究技能。用 `/atw:news-analysis 研究 NVDA 最近两周的公告` 指定核查重点。技能请求由当前研究会话处理，实际派工见 `/atw:experts`。策略验证、风控和反方审查只在送审后按条件执行。
 
 ## 在 Codex 委托研究
 
-在当前项目对话中输入以下问题。
+在项目根目录运行以下命令，把本地技能安装为 Codex 的 `atw` 插件。插件只从 `skills/` 加载，安装后在新的项目会话中使用。
+
+```bash
+codex plugin marketplace add "$PWD"
+codex plugin add atw@roundtable
+```
+
+未安装插件时，项目入口 `$trader-mode` 仍可用。安装后可以这样委托。
 
 ```text
-$trader-mode 研究 NVDA 过去两周的关键事件。核对听证和笔录何时公开，解释股价反应与长期影响。
+$atw:trader-mode 研究 NVDA 过去两周的关键事件。核对听证和笔录何时公开，解释股价反应与长期影响。
 ```
 
 方式 B 由当前 AI 选择专业方法、检索工具、独立子代理和补查顺序。它可以同时沿行情和消息两条线查证，波动未达 7% 的事件日也能进入看板。没有子代理时，主 AI 自行核查，并按实际执行方式记录。能否访问原文取决于当前会话的工具。缺失材料和未解分歧随报告保留。

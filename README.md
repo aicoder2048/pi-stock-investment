@@ -14,12 +14,12 @@ AI 研究经理按问题和证据选择专家，投资经理解释取舍。Skill
 ## 从研究到复评
 
 1. 运行 `just atw pi`（同 `just pi-pm`），直接问「研究 NVDA 最近两周的异动，核查听证记录，区分经营变化、市场和资金情绪的影响」。
-2. 查看判断、来源和未解问题。要把本次简报送审，在同一会话输入 `/atw-review NVDA --follow`。研究和评估会调用模型，可能计费。没有有效组合时只提供研究判断。
+2. 查看判断、来源和未解问题。要把本次简报送审，在同一会话输入 `/atw:review NVDA --follow`。研究和评估会调用模型，可能计费。没有有效组合时只提供研究判断。
 3. 用 `just atw dashboard --open` 查分工、证据和决议。用 `just atw after-close` 预览盘后复评和评分。手动执行时需显式开启保存和模型调用。
 
 [统一工作流图](docs/atw-workflows.html) · [PDF](docs/atw-workflows.pdf) · [命令和监控迁移](docs/atw-cli.md)
 
-**在 Codex 中委托研究** 输入 `$trader-mode 研究 NVDA 最近两周的异动及长期影响`。AI 选择专家、核查原文、按需补查，将依据和判断交给 ATW 校验并保存。详见[AI 主导研究](docs/atw-skills.md#在-codex-委托研究)。
+**在 Codex 中委托研究** [安装本地插件](docs/atw-skills.md#在-codex-委托研究)后输入 `$atw:trader-mode 研究 NVDA 最近两周的异动及长期影响`。AI 选择专家、核查原文、按需补查，将依据和判断交给 ATW 校验并保存。详见[AI 主导研究](docs/atw-skills.md#在-codex-委托研究)。
 
 **在终端委托研究** 先用 `just atw plan "请研究 NVDA 是否值得投资"` 离线预览分工。用 `just trader-mode "请研究 NVDA 是否值得投资" --open` 委托研究。它等同于 `just atw auto`。AI 研究经理按证据选人，计划无效时由程序按规则派工。有新线索时最多追加两轮调查。投资经理解释涨跌、比较可能原因并说明每份专家意见的取舍。会调用配置的模型，可能计费。加 `--data-only` 只联网取数和计算。详见[自主研究指南](docs/atw-cli.md#自主研究)和[技能目录与验证方法](docs/atw-skills.md)。
 
@@ -62,7 +62,7 @@ just doctor            # 检查环境：缺什么、怎么装
 just pi-pm openai      # 打开投委会（Codex）；不写模型就用 pi 的默认模型
 ```
 
-进去后输入 `/guide` 随时看这份说明，`/doctor` 检查环境。
+进去后输入 `/atw:guide` 随时看这份说明，`/atw:doctor` 检查环境。
 
 `.env`（私密，不要分享，`just` 启动时自动读入）：
 
@@ -94,7 +94,7 @@ AI 研究经理按问题选择专家，投资经理比较各方依据。你决�
 
 ## 用 `just atw pi` 打开投委会
 
-输入 `/experts` 查看当前阶段、团队分工和研究专家的出场记录。PM 和研究经理是同一会话承担的两项职责。启动时列出全体成员，实际派工取决于问题和证据。
+输入 `/atw:experts` 查看当前阶段、团队分工和研究专家的出场记录。PM 和研究经理是同一会话承担的两项职责。启动时列出全体成员，实际派工取决于问题和证据。
 
 - **自主研究**由研究经理从五位研究专家中选人。PM 解释采用哪些证据、有哪些分歧。
 - **简报交付**后，如果 Pi 提供送审命令，由你在同一会话输入。继续追问不会自动发起评估。
@@ -126,19 +126,31 @@ PI_MODEL=openai-codex/gpt-6.2-astra just pi-pm   # 其他模型写全名
 
 ### 界面里的命令
 
+输入 `/atw:` 查看补全。直接提问即可委托研究，也可以指定研究重点。带问题的技能命令会发给当前模型，可能计费。只输入技能名可查看用法。
+
+| 研究重点 | Pi 技能 |
+|---|---|
+| 主持完整研究 | `/atw:trader-mode 研究 NVDA` |
+| 核对证据、综合判断 | `/atw:research-manager`、`/atw:portfolio-manager` |
+| 基本面、技术走势 | `/atw:fundamental-analysis`、`/atw:technical-analysis` |
+| 新闻、资金情绪、宏观 | `/atw:news-analysis`、`/atw:sentiment-analysis`、`/atw:macro-strategy` |
+
+看板默认常驻两列。设为 1 到 4 列会恢复全员显示，窗口较窄时自动减少列数。项目把偏好保存在本机 `.atw-ui.json`。旧命令如 `/experts-grid 2` 和 `/atw-review NVDA` 仍可用。
+
 | 命令 | 作用 |
 |---|---|
-| `/guide` | 显示这份说明 |
-| `/doctor` | 检查环境 |
-| `/experts` | 查看当前阶段、全体角色、出场记录和审查条件 |
-| `/experts-grid 2` | 专家看板改成 2 列 |
-| `/ticker status` | 行情条的每个报价和数据时间 |
-| `/ticker add META AMZN` / `/ticker remove TSLA` | 加入 / 移出自选（可一次多个；查不到的代码不会加入） |
-| `/ticker off` / `/ticker on` | 关闭 / 打开行情条 |
-| `/voice on` / `/voice all` / `/voice off` / `/voice status` | 语音：只播决议（默认）/ 每个答复都播 / 关闭 / 查看 |
-| `/atw-review` | 输入 `/atw-review NVDA` 评估本会话刚交付的简报。加 `--follow` 预约决议后的复评 |
-| `/data status` | 市场数据库：每个代码的行数和日期范围 |
-| `/data update` / `/data update all` / `/data update NVDA AAPL` | 更新跟踪中的代码 / 全部 CSV / 指定代码 |
+| `/atw:guide` | 显示这份说明 |
+| `/atw:doctor` | 检查环境 |
+| `/atw:experts` | 查看当前阶段、全体角色、出场记录和审查条件 |
+| `/atw:experts-grid 2` | 显示全员，优先排成 2 列 |
+| `/atw:experts-grid active`、`/atw:experts-grid off` | 只显示工作中的专家、隐藏网格 |
+| `/atw:ticker status` | 行情条的每个报价和数据时间 |
+| `/atw:ticker add META AMZN` / `/atw:ticker remove TSLA` | 加入 / 移出自选（可一次多个；查不到的代码不会加入） |
+| `/atw:ticker off` / `/atw:ticker on` | 关闭 / 打开行情条 |
+| `/atw:voice on` / `/atw:voice all` / `/atw:voice off` / `/atw:voice status` | 语音：只播决议（默认）/ 每个答复都播 / 关闭 / 查看 |
+| `/atw:review` | 输入 `/atw:review NVDA` 评估本会话刚交付的简报。加 `--follow` 预约决议后的复评 |
+| `/atw:data status` | 市场数据库：每个代码的行数和日期范围 |
+| `/atw:data update` / `/atw:data update all` / `/atw:data update NVDA AAPL` | 更新跟踪中的代码 / 全部 CSV / 指定代码 |
 
 ### 自动功能（不用设置）
 
@@ -147,7 +159,7 @@ PI_MODEL=openai-codex/gpt-6.2-astra just pi-pm   # 其他模型写全名
 - **PDF 报告**：每次决议存到 `reports/`，如 `120926-SPY-观望-173626.pdf`。`COMMITTEE_REPORT=off` 关闭。
 - **议题账本**　正式评估写入 `.atw-review/ledger.sqlite`，对话简报单独保存。旧 `/report` 与 `/journal` 命令已退出这个会话。
 - **数据更新**：打开时后台更新跟踪代码的日线。`COMMITTEE_DATA_AUTO=off` 关闭。
-- **命令打错提示**：输入 `/ticket` 这类不存在的命令，会提示最接近的命令，不会发给投委会。
+- **命令打错提示**：输入 `/atw:ticket` 这类不存在的命令，会提示最接近的命令，不会发给投委会。
 
 ## 一条命令运行 ATW 评估
 
@@ -216,7 +228,7 @@ just dashboard                # 定时任务与当前监控
 
 | 位置 | 内容 | 进 git 吗 |
 |---|---|---|
-| `ticker.json` | 你的自选（用 `/ticker` 管理） | 否 |
+| `ticker.json` | 你的自选（用 `/atw:ticker` 管理） | 否 |
 | `portfolio.json` | 你的账户和持仓，手工维护（格式见 `portfolio.example.json`）；没有时仅交付研究判断 | 否 |
 | `.env` | API key | 否 |
 | `data/` | 日线数据库（10 年、只存已收盘 K 线，缺的自动补）；`just data` / `just data all` / `just data AMD TSLA` 手动更新 | 否 |

@@ -53,7 +53,7 @@ fi
 
 [ -f portfolio.json ] && ok "portfolio.json 存在（风险经理会读取持仓）" \
   || warn "没有 portfolio.json（可选）→ cp portfolio.example.json portfolio.json 后改成自己的持仓"
-[ -f ticker.json ] && ok "ticker.json 存在（行情条自选）" || warn "没有 ticker.json（可选，/ticker add 代码 会自动创建）"
+[ -f ticker.json ] && ok "ticker.json 存在（行情条自选）" || warn "没有 ticker.json（可选，/atw:ticker add 代码 会自动创建）"
 
 curl -sf --max-time 5 -A "Mozilla/5.0" "https://query1.finance.yahoo.com/v8/finance/chart/SPY?range=1d&interval=1d" >/dev/null \
   && ok "Yahoo Finance 可访问（股票、ETF、VIX、行情条）" || warn "Yahoo Finance 访问不了：股票数据和行情条会失败"

@@ -100,7 +100,6 @@ const reviewConditions: Record<Exclude<ExpertId, typeof researchExperts[number]>
 
 const reviewRoles = new Map(Object.entries(reviewConditions));
 
-/** Compact cells and framed cards share the same status line. */
 export function renderCard(m: MemberState, index: number, width: number, theme: BoardTheme, now = Date.now(), colors = true, compact = false): string[] {
   compact ||= width < 3;
   const review = reviewRoles.get(m.id);
@@ -155,8 +154,8 @@ export function renderBoard(
   if (!experts.length) return lines;
   const cols = workerColumns(experts.length, width, layout === "active" ? undefined : layout);
   const colWidth = Math.floor((width + 1) / cols) - 1;
-  // Reserve at least half the screen for Pi's transcript, editor and footer.
-  const compact = colWidth < 30 || 1 + lines.length + 4 * Math.ceil(experts.length / cols) > rows / 2;
+  const framedRows = 1 + lines.length + 4 * Math.ceil(experts.length / cols);
+  const compact = colWidth < 30 || framedRows > rows / 2;
   for (let i = 0; i < experts.length; i += cols) {
     const cards = experts.slice(i, i + cols).map(m => renderCard(m, members.indexOf(m), colWidth, theme, now, colors, compact));
     for (let l = 0; l < cards[0].length; l++) lines.push(cards.map(c => c[l]).join(" "));

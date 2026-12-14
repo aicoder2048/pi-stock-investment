@@ -1,0 +1,19 @@
+{
+  "name": "atw",
+  "version": "1.0.0",
+  "description": "圆桌派 ATW 投资研究技能。请在项目根目录中使用。",
+  "skills": [
+    "./finance-report-pdf",
+    "./fundamental-analysis",
+    "./macro-strategy",
+    "./news-analysis",
+    "./portfolio-manager",
+    "./red-team",
+    "./research-manager",
+    "./risk-management",
+    "./sentiment-analysis",
+    "./strategy-validation",
+    "./technical-analysis",
+    "./trader-mode"
+  ]
+}

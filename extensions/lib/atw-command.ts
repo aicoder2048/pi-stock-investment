@@ -10,3 +10,10 @@ export function registerAtwCommand(
   pi.registerCommand(canonical, command);
   pi.registerCommand(alias, { ...command, description: `/${canonical} 的兼容别名` });
 }
+
+export function completeArgs(values: readonly string[], label = (value: string) => value.trim()) {
+  return (prefix: string) => {
+    if (values.includes(prefix)) return [];
+    return values.filter(value => value.startsWith(prefix)).map(value => ({ value, label: label(value) }));
+  };
+}

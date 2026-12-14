@@ -21,7 +21,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { registerAtwCommand } from "./lib/atw-command";
+import { completeArgs, registerAtwCommand } from "./lib/atw-command";
 import { allSymbols, holdingSymbols, loadSettings } from "./ticker";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -538,8 +538,7 @@ export default function marketDataExtension(pi: ExtensionAPI) {
 
   registerAtwCommand(pi, "data", {
     description: "市场数据库：/atw:data status | update（跟踪中的代码）| update all（全部 CSV）| update NVDA AAPL（指定代码）",
-    getArgumentCompletions: (prefix: string) =>
-      ["status", "update", "update all"].filter((x) => x.startsWith(prefix)).map((x) => ({ value: x, label: x })),
+    getArgumentCompletions: completeArgs(["status", "update", "update all"]),
     handler: async (args, ctx) => {
       const [cmd = "status", ...rest] = (args ?? "").trim().split(/\s+/).filter(Boolean);
       if (cmd === "status") return ctx.ui.notify(formatStatus(dataStatus()), "info");

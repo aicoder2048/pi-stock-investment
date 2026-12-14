@@ -16,7 +16,7 @@ import { Ledger } from "../extensions/atw/ledger";
 import { methods, researchHistory, runMethod } from "../extensions/atw/methods";
 
 const usage = `ATW 单股评估 · 通过 Pi 调用专家，仅供研究，不下单
-just atw pi     打开投委会，/experts 查看阶段与分工。简报可送审时输入 /atw-review NVDA --follow
+just atw pi     打开投委会，/atw:experts 查看阶段与分工。简报可送审时输入 /atw:review NVDA --follow
 just atw review NVDA --brief 简报编号 [--follow]  有决议后第 5、20 个交易日复评
 just atw review [openai|ollama|deepseek] NVDA [AAPL…] [-q "问题"] [--context "背景"]
 just atw review NVDA --intraday --context "盘中报价与时间"
@@ -25,7 +25,7 @@ just atw intraday [--apply [--resume]]  盘中提醒与紧急核查，默认预�
 just atw after-close [--apply [--resume]]  默认只读。--apply 保存，--resume 调用模型复评
 just atw replay-journal [旧项目目录]  只读核对台账与本地日线
 
-AI 主持研究 · Pi 已加载 trader-mode。以下两个接口仅取数和交付
+AI 主持研究 · Pi 已加载 atw:trader-mode。以下两个接口仅取数和交付
 just atw context "研究 NVDA" [--local] [--case ID] [--plan FILE]
 just atw brief --schema
 just atw brief FILE [--check]
@@ -154,7 +154,7 @@ export async function runAtw(args: string[], root: string): Promise<number> {
       return print({ ...result, briefId, saved: true, file: writeBoard(root) });
     }
     if (command === "skills" && args.length === 1) {
-      for (const s of catalog()) console.log(s.name + " · " + s.digest.slice(0, 10) + " · " + s.description);
+      for (const s of catalog()) console.log("atw:" + s.name + " · " + s.digest.slice(0, 10) + " · " + s.description);
       return 0;
     }
     if (command === "plan" && args.length === 2) {

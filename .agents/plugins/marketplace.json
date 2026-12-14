@@ -1,0 +1,12 @@
+{
+  "name": "roundtable",
+  "interface": { "displayName": "圆桌派" },
+  "plugins": [
+    {
+      "name": "atw",
+      "source": { "source": "local", "path": "./skills" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL", "products": ["CODEX"] },
+      "category": "Productivity"
+    }
+  ]
+}
