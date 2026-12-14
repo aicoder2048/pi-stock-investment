@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { toCsv, lastClosedDate, YEARS } from "../market-data";
@@ -177,7 +177,7 @@ test("manager can follow new evidence into another discipline and stops on repea
   }
 });
 
-test("Pi bridges context and checked delivery through Bun, and the user command binds the exact session and symbol", async () => {
+async function piSession() {
   const { registerResearch } = await import("../atw-pi");
   const tools = new Map<string, any>();
   const commands = new Map<string, any>();
@@ -203,6 +203,45 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
     model: { provider: "fixture", id: "model" },
     ui: { notify: (text: string) => messages.push(text) },
   };
+  return { tools, commands, messages, audio, ctx };
+}
+
+test("Pi opens the local dashboard on request and distinguishes failed refresh from failed launch", async () => {
+  const { commands, messages, ctx } = await piSession();
+  expect(commands.has("atw-dashboard")).toBeFalse();
+  const dashboard = commands.get("atw:dashboard").handler;
+  const file = join(realpathSync(root), "reports/atw.html");
+  const opened = join(root, "opened");
+  const path = process.env.PATH;
+  writeFileSync(join(root, "open"), '#!/bin/sh\necho "$1" >> opened\ntest ! -f fail-open\n', { mode: 0o700 });
+  try {
+    process.env.PATH = root + ":" + path;
+    await dashboard("--open", ctx);
+    expect(messages.at(-1)).toContain("/atw:dashboard");
+    expect(existsSync(file)).toBeFalse();
+    expect(existsSync(opened)).toBeFalse();
+    await dashboard("", ctx);
+    expect(messages.at(-1)).toContain(file);
+    expect(readFileSync(opened, "utf8").trim()).toBe(file);
+    expect(readFileSync(file, "utf8")).toContain("ATW");
+    writeFileSync(join(root, "fail-open"), "");
+    await dashboard("", ctx);
+    expect(messages.at(-1)).toContain("手动");
+    expect(messages.at(-1)).toContain(file);
+    rmSync(join(root, "reports"), { recursive: true });
+    writeFileSync(join(root, "reports"), "");
+    await dashboard("", ctx);
+    expect(messages.at(-1)).toContain("刷新失败");
+    expect(readFileSync(opened, "utf8").trim().split("\n")).toEqual([file, file]);
+    expect(existsSync(join(root, "calls"))).toBeFalse();
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
+test("Pi bridges context and checked delivery through Bun, and the user command binds the exact session and symbol", async () => {
+  const { tools, commands, messages, audio, ctx } = await piSession();
+  const hints = (start = 0) => messages.slice(start).filter(message => message.includes("/atw:dashboard"));
   expect([...tools.keys()]).toEqual(["convene_committee", "atw_context", "atw_brief"]);
   const invoke = async (name: string, args: unknown) =>
     JSON.parse((await tools.get(name).execute("test", args, undefined, undefined, ctx)).content[0].text);
@@ -220,7 +259,9 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
     synthesis,
   };
   await expect(invoke("atw_brief", { ...brief, symbol: "SPY" })).rejects.toThrow("标的");
+  expect(hints()).toHaveLength(0);
   const delivery = await invoke("atw_brief", brief);
+  expect(hints()).toHaveLength(1);
   expect(audio).toHaveLength(1);
   expect(audio[0]).toMatchObject({sessionId: "session-1", item: {kind: "research"}});
   expect(audio[0].item.full).toContain(point.text);
@@ -258,7 +299,9 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
     });
     const pending = review("XYZ", ctx);
     expect(await roster()).toContain("正式评估中");
+    const assessing = messages.length;
     await pending;
+    expect(hints(assessing)).toHaveLength(1);
     expect(audio.map(a => a.item.kind)).toEqual(["research", "research", "decision"]);
     expect(audio[2].item.full).toContain("否决");
     expect(messages.at(-1)).not.toContain('"kind":"decision"');
@@ -270,6 +313,7 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
     await invoke("atw_brief", brief);
     writeFileSync(join(root, "portfolio.json"), "{}");
     await review("XYZ", ctx);
+    expect(messages.at(-1)).toContain("/atw:dashboard");
     expect(audio.map(a => a.item.kind)).toEqual(["research", "research", "decision", "research"]);
     expect(await roster()).toContain("评估未完成");
     expect(await roster()).toContain("portfolio.json");
@@ -284,6 +328,23 @@ test("Pi bridges context and checked delivery through Bun, and the user command 
     expect(await roster()).toContain("未形成决议");
     expect(audio.at(-1)?.item.kind).toBe("research");
     expect(audio.at(-1)?.item.brief).toContain("只核查收盘方向");
+    expect(await roster()).not.toContain("/atw:review XYZ");
+    await invoke("atw_brief", brief);
+    const path = process.env.PATH;
+    try {
+      writeFileSync(join(root, "bun"), '#!/bin/sh\necho "review failed" >&2\nexit 1\n', { mode: 0o700 });
+      process.env.PATH = root + ":" + path;
+      await review("XYZ", ctx);
+      expect(messages.at(-1)).toContain("review failed");
+      expect(messages.at(-1)).toContain("/atw:dashboard");
+    } finally {
+      process.env.PATH = path;
+    }
+    const before = messages.length;
+    const blocked = await invoke("atw_brief", { ...brief, synthesis: null, gaps: ["缺少行业对照"] });
+    expect(blocked.reviewCommand).toBeUndefined();
+    expect(hints(before)).toHaveLength(1);
+    expect(hints(before)[0]).toContain("缺口");
     expect(await roster()).not.toContain("/atw:review XYZ");
   } finally {
     for (const key of ["COMMITTEE_JUST", "COMMITTEE_NOTIFY", "COMMITTEE_VOICE", "COMMITTEE_REPORT"]) {

@@ -111,16 +111,39 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
       if (contexts.get(key) !== args.contextId) throw Error("请先在本会话获取对应的研究资料。");
       const { voice, scope, ...result } = await invoke(["brief", "-", "--pi"], signal, JSON.stringify(args));
       if (phases.get(key) !== checking) throw Error("本会话的研究资料已改变，请重新核查。");
-      if (result.saved && result.hasClose && result.answer && result.status !== "conflict") {
+      const ready = result.saved && result.hasClose && result.answer && result.status !== "conflict";
+      const notes = [];
+      if (ready) {
         update(key, { stage: "ready", symbol: result.symbol, id: result.briefId, scope });
-        ctx.ui.notify(scopeNote[scope as ReviewScope], scope === "portfolio" ? "info" : "warning");
+        notes.push(scopeNote[scope as ReviewScope], "用 /atw:dashboard 查看简报和证据。");
         result.reviewCommand = "/atw:review " + result.symbol;
       } else {
         update(key, { stage: "blocked", symbol: result.symbol });
+        if (result.saved) notes.push("简报已保存。用 /atw:dashboard 查看证据缺口和分歧。");
       }
-      if (result.tracking) ctx.ui.notify("研究跟踪 · " + result.tracking, "info");
+      if (result.tracking) notes.push("研究跟踪 · " + result.tracking);
+      if (notes.length) ctx.ui.notify(notes.join("\n"), ready && scope === "portfolio" ? "info" : "warning");
       if (result.saved) publish(key, voice);
       return receipt(JSON.stringify(result));
+    },
+  });
+  pi.registerCommand("atw:dashboard", {
+    description: "刷新并打开 ATW 投资看板，不调用模型",
+    handler: async (args, ctx) => {
+      if (args.trim()) {
+        ctx.ui.notify("直接输入 /atw:dashboard，无需参数。", "info");
+        return;
+      }
+      const result = await runProcess("bun", [cli, "dashboard", "--open"], { cwd: root, timeoutMs: 90000 });
+      const file = result.stdout.trim();
+      if (!file) {
+        const reason = result.timedOut ? "操作超时" : result.stderr.trim();
+        ctx.ui.notify("ATW 看板刷新失败。" + reason, "error");
+      } else if (!result.ok) {
+        ctx.ui.notify("ATW 看板已刷新。请在浏览器中手动打开 " + file, "warning");
+      } else {
+        ctx.ui.notify("已打开 ATW 看板 · " + file, "info");
+      }
     },
   });
   pi.registerCommand("atw:watchlist", {
@@ -180,7 +203,7 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
       if (phases.get(key) !== pending) return;
       if (!result.ok && !pending.progress && result.stderr.includes(scopeNote.invalid)) {
         update(key, { ...brief, scope: "invalid" });
-        ctx.ui.notify(scopeNote.invalid + " 修正后可再次输入 /atw:review " + brief.symbol + "。", "error");
+        ctx.ui.notify(scopeNote.invalid + " 修正后可再次输入 /atw:review " + brief.symbol + "。\n用 /atw:dashboard 查看简报。", "error");
         return;
       }
       let report: { text: string; voice?: VoiceItem } | undefined;
@@ -196,8 +219,9 @@ export function registerResearch(pi: ExtensionAPI, root: string) {
         result: ok ? report?.voice?.kind : undefined, endedAt: Date.now(),
       });
       if (ok) publish(key, report?.voice);
-      const error = result.timedOut ? "评估超时，请先检查 ATW 看板中的任务状态。" : result.stderr.trim() || "评估未完成，请查看 ATW 看板。";
-      ctx.ui.notify([report?.text, ok ? "" : error].filter(Boolean).join("\n"), ok ? "info" : "error");
+      const error = result.timedOut ? "评估超时。" : result.stderr.trim() || "评估未完成。";
+      const hint = ok ? "用 /atw:dashboard 查看评估报告。" : "用 /atw:dashboard 查看任务状态。";
+      ctx.ui.notify([report?.text, ok ? "" : error, hint].filter(Boolean).join("\n"), ok ? "info" : "error");
     },
   }, "atw-review");
 }

@@ -15,7 +15,7 @@ AI 研究经理按问题和证据选择专家，投资经理解释取舍。Skill
 
 1. 运行 `just atw pi`（同 `just pi-pm`），直接问「研究 NVDA 最近两周的异动，核查听证记录，区分经营变化、市场和资金情绪的影响」。
 2. 查看判断、来源和未解问题。要把本次简报送审，在同一会话输入 `/atw:review NVDA --follow`。研究和评估会调用模型，可能计费。没有有效组合时只提供研究判断。
-3. 用 `just atw dashboard --open` 查分工、证据和决议。用 `just atw after-close` 预览盘后复评和评分。手动执行时需显式开启保存和模型调用。
+3. 在 Pi 输入 `/atw:dashboard` 查分工、证据和决议。终端里用 `just atw dashboard --open` 打开同一个看板。用 `just atw after-close` 预览盘后复评和评分。手动执行时需显式开启保存和模型调用。
 
 [统一工作流图](docs/atw-workflows.html) · [PDF](docs/atw-workflows.pdf) · [命令和监控迁移](docs/atw-cli.md)
 
@@ -94,6 +94,8 @@ AI 研究经理按问题选择专家，投资经理比较各方依据。你决�
 
 ## 用 `just atw pi` 打开投委会
 
+Pi 启动时已加载 Trader Mode，直接输入研究问题即可。也可用 `/atw:trader-mode 研究 TSLA` 明确要求在当前会话主持单股研究。两种方式都不会自动送审。
+
 输入 `/atw:experts` 查看当前阶段、团队分工和研究专家的出场记录。PM 和研究经理是同一会话承担的两项职责。启动时列出全体成员，实际派工取决于问题和证据。
 
 - **自主研究**由研究经理从五位研究专家中选人。PM 解释采用哪些证据、有哪些分歧。
@@ -135,12 +137,15 @@ PI_MODEL=openai-codex/gpt-6.2-astra just pi-pm   # 其他模型写全名
 | 基本面、技术走势 | `/atw:fundamental-analysis`、`/atw:technical-analysis` |
 | 新闻、资金情绪、宏观 | `/atw:news-analysis`、`/atw:sentiment-analysis`、`/atw:macro-strategy` |
 
-看板默认常驻两列。设为 1 到 4 列会恢复全员显示，窗口较窄时自动减少列数。项目把偏好保存在本机 `.atw-ui.json`。旧命令如 `/experts-grid 2` 和 `/atw-review NVDA` 仍可用。
+简报保存或评估结束时，Pi 会提示你用 `/atw:dashboard` 打开研究看板。暂不能送审时，可到看板核查证据缺口和专家分歧。输入命令才会打开浏览器。
+
+Pi 里的专家网格默认常驻两列。设为 1 到 4 列会恢复全员显示，窗口较窄时自动减少列数。项目把偏好保存在本机 `.atw-ui.json`。旧命令如 `/experts-grid 2` 和 `/atw-review NVDA` 仍可用。
 
 | 命令 | 作用 |
 |---|---|
 | `/atw:guide` | 显示这份说明 |
 | `/atw:doctor` | 检查环境 |
+| `/atw:dashboard` | 用本地记录刷新并打开统一研究看板。不会调用模型、更新行情或启动评估 |
 | `/atw:experts` | 查看当前阶段、全体角色、出场记录和审查条件 |
 | `/atw:experts-grid 2` | 显示全员，优先排成 2 列 |
 | `/atw:experts-grid active`、`/atw:experts-grid off` | 只显示工作中的专家、隐藏网格 |

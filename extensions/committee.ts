@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { completeArgs, registerAtwCommand } from "./lib/atw-command";
 import { defaultLayout, layouts, readLayout, saveLayout, type GridLayout } from "./committee-layout";
-import { boardSummary, briefTitle, isActive, renderBoard, seconds, phaseLabel, visibleMembers, rosterText, type CommitteePhase, type MemberState } from "./committee-board";
+import { boardSummary, briefTitle, committeeHelp, isActive, renderBoard, seconds, phaseLabel, visibleMembers, rosterText, type CommitteePhase, type MemberState } from "./committee-board";
 
 // ============================================================================
 // Expert roster — add a worker here and give it a justfile recipe
@@ -513,7 +513,7 @@ export function registerCommittee(pi: ExtensionAPI, root: string, getPhase: (ses
     if (!ctx.hasUI) return;
     layout = readLayout(root);
     showBoard(ctx);
-    ctx.ui.notify("圆桌派 · ATW 投委会 · atw:trader-mode\n直接输入研究问题 · /atw:experts 查看分工 · /atw:experts-grid 调整看板", "info");
+    ctx.ui.notify("圆桌派 · ATW 投委会 · atw:trader-mode 已加载\n" + committeeHelp, "info");
   });
   pi.on("session_shutdown", async () => {
     activeSession = undefined;

@@ -209,7 +209,7 @@ export function phaseLabel(phase: CommitteePhase, now = Date.now()): string {
       if (phase.scope === "invalid") return `${phase.symbol} 评估未完成 · 请修正 portfolio.json 后输入 /atw:review ${phase.symbol}`;
       return command + " 送审，可加 --follow 复评";
     }
-    case "blocked": return `${phase.symbol} 暂不能送审 · 请核查证据缺口与分歧`;
+    case "blocked": return `${phase.symbol} 暂不能送审  /atw:dashboard 查看证据缺口与分歧`;
     case "assessing": {
       const p = phase.progress;
       const last = p?.steps.at(-1);
@@ -263,6 +263,8 @@ export function visibleMembers(members: MemberState[], phase: CommitteePhase): M
   });
 }
 
+export const committeeHelp = "直接输入研究问题 · /atw:dashboard 打开研究看板\n/atw:experts 查看分工 · /atw:experts-grid 调整专家网格";
+
 export function rosterText(members: MemberState[], phase: CommitteePhase): string {
   members = visibleMembers(members, phase);
   if (phase.stage === "assessing" || phase.stage === "finished" || phase.stage === "failed") {
@@ -278,6 +280,6 @@ export function rosterText(members: MemberState[], phase: CommitteePhase): strin
     ...research.map((m) => `  · ${m.name}  ${m.runs ? `${STATUS[m.status].label} · ${m.runs} 次` : "待命"}`),
     "决策审查 · 仅在送审后按条件执行",
     ...Array.from(reviewRoles, ([id, condition]) => `  · ${members.find((m) => id === m.id)!.name}  ${condition.detail}`),
-    "直接输入研究问题 · /atw:experts 查看进度 · /atw:experts-grid 调整看板",
+    committeeHelp,
   ].join("\n");
 }

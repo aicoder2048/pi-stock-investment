@@ -294,6 +294,7 @@ describe("Pi expert grid", () => {
     const grid = await startGrid();
     expect(grid.render()).toMatch(/技术分析师.*基本面分析师/);
     expect(grid.welcome).toContain("atw:trader-mode");
+    expect(grid.welcome).toContain("/atw:dashboard");
     expect(grid.welcome).toContain("/atw:experts-grid");
     for (const [width, rows] of [[40, 24], [80, 24], [115, 42], [160, 48]]) {
       const text = grid.render(width, rows);
@@ -311,6 +312,14 @@ describe("Pi expert grid", () => {
       expect(text).not.toContain("已给出投委会决议");
     }
     expect(readdirSync(grid.root)).toEqual([]);
+  });
+
+  test("keeps the dashboard shortcut visible when evidence blocks review", async () => {
+    const grid = await startGrid();
+    grid.setPhase({ stage: "blocked", symbol: "TSLA" });
+    expect(grid.render(80)).toContain("TSLA 暂不能送审  /atw:dashboard 查看证据缺口与分歧");
+    expect(grid.render(40)).toContain("/atw:dashboard");
+    expect(grid.render()).not.toContain("/atw:review");
   });
 
   test("keeps PM, research status and phase current after a meeting", async () => {
