@@ -36,7 +36,7 @@ test("/guide (README.md) documents every command the portfolio manager has", asy
   const { readFileSync } = await import("node:fs");
   const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
   const justfile = read("../justfile");
-  const pm = justfile.match(/^portfolio-manager \*args:\n.*$/m)![0];
+  const pm = justfile.split("portfolio-manager *args:\n")[1].split("\n\n")[0];
   const exts = [...pm.matchAll(/-e (extensions\/\S+\.ts)/g)].map((m) => m[1]);
   const commands = exts.flatMap((f) => [...read(`../${f}`).matchAll(/registerCommand\("([a-z-]+)"/g)].map((m) => m[1]));
   expect(commands.length).toBeGreaterThan(5);

@@ -16,7 +16,7 @@ import { Ledger } from "../extensions/atw/ledger";
 import { methods, researchHistory, runMethod } from "../extensions/atw/methods";
 
 const usage = `ATW 单股评估 · 通过 Pi 调用专家，仅供研究，不下单
-just atw pi     启动 Pi，直接提问。简报交付后可输入 /atw-review NVDA --follow
+just atw pi     打开投委会，/experts 查看阶段与分工。简报可送审时输入 /atw-review NVDA --follow
 just atw review NVDA --brief 简报编号 [--follow]  有决议后第 5、20 个交易日复评
 just atw review [openai|ollama|deepseek] NVDA [AAPL…] [-q "问题"] [--context "背景"]
 just atw review NVDA --intraday --context "盘中报价与时间"
@@ -78,7 +78,6 @@ export async function runAtw(args: string[], root: string): Promise<number> {
       return 0;
     }
     if (command === "pi" && args.length === 1) {
-      console.log("进入 Pi 后直接输入研究问题，例如 研究 NVDA 最近两周的异动。");
       const child = spawnSync(process.env.COMMITTEE_JUST || "just", ["portfolio-manager"], { cwd: root, stdio: "inherit" });
       if (child.error) throw child.error;
       return child.status ?? 1;

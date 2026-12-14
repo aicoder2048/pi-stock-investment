@@ -61,6 +61,42 @@ test("each committee recipe runs its own registered method, with research policy
     expect(() => parseSkill("test", bad)).toThrow();
 });
 
+test("the manual trader-mode launcher reaches the same restricted ATW session as just atw pi", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-entry-"));
+  try {
+    copyFileSync(join(project, "justfile"), join(dir, "justfile"));
+    for (const folder of ["skills", "extensions", "scripts"]) symlinkSync(join(project, folder), join(dir, folder));
+    writeFileSync(join(dir, "pi"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+    const run = (...args: string[]) => {
+      const proc = spawnSync("just", ["--no-dotenv", ...args], {
+        cwd: dir,
+        env: { PATH: dir + ":" + process.env.PATH, HOME: dir, PI_MODEL: "fixture/local" },
+        encoding: "utf8",
+        timeout: 4000,
+      });
+      expect(proc.status, proc.stderr).toBe(0);
+      return proc.stdout.trim().split("\n");
+    };
+    const standard = run("atw", "pi");
+    expect(standard).toContain("extensions/atw-pi.ts");
+    expect(standard).toContain("--no-mcp");
+    expect(standard[standard.indexOf("--tools") + 1]).toBe("convene_committee,atw_context,atw_brief");
+    expect(run("pi-pm")).toEqual(standard);
+    expect(run("pi-run", "--skill", "skills/trader-mode", "-e", "extensions/committee.ts")).toEqual(standard);
+    const literal = run("pi-run", "-e", "extensions/committee.ts", "-p", "--", "- NVDA");
+    expect(literal.slice(literal.indexOf("--"))).toEqual(["--", "- NVDA"]);
+    expect(literal.slice(0, literal.indexOf("--"))).toContain("extensions/atw-pi.ts");
+    const query = "研究 NVDA 最近两周";
+    expect(run("pi-run", "openai", "--extension", "./extensions/committee.ts", "--skill", "./skills/trader-mode", "-p", query))
+      .toEqual(run("pi-pm", "openai", "-p", query));
+    expect(run("pi-run", "-e", "extensions/committee.ts", "--tools", "convene_committee")).toEqual(standard);
+    expect(run("pi-run", "-p", "extensions/committee.ts")).not.toContain("extensions/atw-pi.ts");
+    expect(run("pi-run", "--", "-e", "extensions/committee.ts")).not.toContain("extensions/atw-pi.ts");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("only declared roles and triggers can change the plan", () => {
   const rules = skill("trader-mode").routes!;
   const ctx = { question: "复盘 XYZ 决议", topics: ["review" as const], symbol: "XYZ", automatic: true, steps: [] };

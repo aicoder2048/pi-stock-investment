@@ -29,9 +29,13 @@ default:
 # ============================================================================
 
 [group('1 投委会')]
-[doc('打开投委会对话：just pi-pm [ollama|openai|deepseek]，加 -p "问题" 一次性出结果')]
+[doc('打开 ATW 投委会，同 just atw pi。可选模型 just pi-pm [ollama|openai|deepseek]')]
 portfolio-manager *args:
-    @just pi-run "$@" -e extensions/atw-pi.ts -e extensions/ticker.ts -e extensions/voice.ts -e extensions/guide.ts -e extensions/market-data.ts --tools convene_committee,atw_context,atw_brief --no-mcp --skill skills/trader-mode --append-system-prompt skills/trader-mode/SKILL.md
+    #!/usr/bin/env bash
+    set -euo pipefail
+    model=
+    case "${1:-}" in ollama|local|deepseek|openai|codex) model=$1; shift ;; esac
+    exec just pi-run ${model:+"$model"} -e extensions/atw-pi.ts -e extensions/ticker.ts -e extensions/voice.ts -e extensions/guide.ts -e extensions/market-data.ts --tools convene_committee,atw_context,atw_brief --no-mcp --skill skills/trader-mode --append-system-prompt skills/trader-mode/SKILL.md "$@"
 
 alias pi-pm := portfolio-manager
 
@@ -218,6 +222,25 @@ pi-run *args:
       deepseek)     PI_MODEL="{{deepseek_model}}"; shift ;;
       openai|codex) PI_MODEL="{{openai_model}}"; shift ;;
     esac
+    route_legacy_committee_to_atw() {
+      local legacy=0
+      local -a rest=()
+      while (( $# )); do
+        case "$1" in
+          --) break ;;
+          -e|--extension)
+            if [[ ${2:-} -ef extensions/committee.ts ]]; then legacy=1; shift 2; continue; fi ;;
+          --skill)
+            if [[ ${2:-} -ef skills/trader-mode || ${2:-} -ef skills/trader-mode/SKILL.md ]]; then shift 2; continue; fi ;;
+          -t|--tools)
+            if [[ ${2:-} == convene_committee ]]; then shift 2; continue; fi ;;
+        esac
+        rest+=("$1")
+        shift
+      done
+      if (( legacy )); then exec just portfolio-manager ${rest[@]+"${rest[@]}"} "$@"; fi
+    }
+    route_legacy_committee_to_atw "$@"
     case "$PI_MODEL" in *anthropic/*) echo "⛔ 不使用 anthropic/* 模型（在 pi 里按 Anthropic API 计费）：$PI_MODEL" >&2; exit 1;; esac
     case "$PI_MODEL" in ollama/*) curl -sf http://localhost:11434/api/version >/dev/null || { echo "Ollama 没在运行：先 'ollama serve' 或打开 Ollama.app" >&2; exit 1; };; esac
     # No model given: pi uses its own default. Refuse it too when that default is anthropic.
