@@ -83,6 +83,12 @@ test("a lapsed lease surfaces the interrupted step and retains the completed rev
     expect(run.risk).toBe("批准");
     expect(run.steps.at(-1)?.state).toBe("interrupted");
     expect(JSON.stringify(board)).not.toContain("private test data");
+    const after = readBoard(file);
+    after.cases[0].runs[0].steps.unshift({ ...run.steps[0], state: "failed" });
+    const page = renderBoard(after, new Date(now).toISOString());
+    expect(page).not.toContain("风控 失败</li>");
+    expect(page).toContain("风控 ✓</li>");
+    expect(page).toContain("风控 · 失败");
   } finally {
     ledger.db.close();
     rmSync(root, { recursive: true, force: true });

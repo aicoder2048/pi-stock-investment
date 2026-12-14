@@ -152,7 +152,7 @@ function attributionOverview(report: ReturnType<typeof attributionReport>, valid
 
 function runView(r: BoardRun, c: BoardCase, validation: boolean) {
   const current = r.decisionId && r.decisionId === c.currentDecisionId;
-  const steps = r.steps
+  const steps = [...new Map(r.steps.map(step => [step.key, step])).values()]
     .map(
       (s) =>
         `<li class="${s.state === "done" ? "ok" : s.state === "running" ? "" : "warn"}" title="${stamp(s.started)} · ${label(s.state)} ${s.tools.map(esc).join(" · ")}">${label(s.key)} ${s.state === "done" ? "✓" : label(s.state)}</li>`,
@@ -574,7 +574,10 @@ function evidenceView(evidence?: string) {
   if (!evidence) return "";
   const url = URL.parse(evidence.match(/https:\/\/[^\s〔〕]+/u)?.[0] ?? "");
   const verifiedHost = url && /(^|\.)(house\.gov|senate\.gov|sec\.gov|nvidia\.com)$/i.test(url.hostname);
-  return `<small>${esc(evidence)} ${verifiedHost ? headlineLink("官方页面", url.href) : ""}</small>`;
+  const summary = evidence.includes("同期背景") ? "同期背景 · 未确认是同一事件" :
+    evidence.startsWith("原文节选") ? "查看原文节选" : evidence.startsWith("官方索引") ? "仅有申报索引" : "仅有标题 · 缺少官方原文";
+  const detail = verifiedHost ? evidence.replace(url.href + " · ", "") : evidence;
+  return `<details><summary>${summary}</summary><p>${esc(detail)}</p>${verifiedHost ? headlineLink("官方页面", url.href) : ""}</details>`;
 }
 
 function researchPanel(board: Board, today: string) {
