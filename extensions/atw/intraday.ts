@@ -40,7 +40,7 @@ function checkQuote(symbol: string, quote: Quote, day: string, now: number) {
     throw Error("报价标的或价格范围无效");
 }
 
-function anchor(root: string, watch: Watch, prev: string, q: Quote) {
+export function watchPrices(root: string, watch: Pick<Watch, "symbol" | "benchmark" | "snapshot">, prev: string) {
   const { symbol, benchmark, snapshot } = watch;
   const start = snapshot.day;
   if (start > prev || !isTradingDay(start) || new Date(start).toISOString().slice(0, 10) !== start) throw Error("决议快照日期无效");
@@ -63,7 +63,6 @@ function anchor(root: string, watch: Watch, prev: string, q: Quote) {
     Math.abs(snapshot.benchmarkClose - closes[benchmark][start]) > 0.010000001
   )
     throw Error("原决议收盘价与本地日线不符");
-  if (Math.abs(q.prevClose - close) > 0.010000001) throw Error("报价昨收与本地日线不符");
   return { close, benchmarkClose };
 }
 
@@ -142,10 +141,11 @@ export async function intraday(
         const { symbol } = watches[0];
         const q = quotes.get(symbol);
         if (!q) continue;
-        let prices: ReturnType<typeof anchor>;
+        let prices: ReturnType<typeof watchPrices>;
         try {
           checkQuote(symbol, q, day, now);
-          prices = anchor(root, watches[0], prev, q);
+          prices = watchPrices(root, watches[0], prev);
+          if (Math.abs(q.prevClose - prices.close) > 0.010000001) throw Error("报价昨收与本地日线不符");
         } catch (e) {
           result.errors.push(symbol + " · " + String(e));
           continue;
